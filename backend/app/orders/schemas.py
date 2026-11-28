@@ -66,6 +66,19 @@ class InboundOrderResponse(BaseModel):
     
     model_config = ConfigDict(from_attributes=True)
 
+class InboundOrderLpnResponse(BaseModel):
+    lpn_container_id: int
+    code: str #це значення з LpnContainer.qr
+    inbound_order_item_id: int
+    product_name: str
+    sku_code: str
+    package_type: str
+    quantity: Decimal
+    shelf_id: int | None
+    shelf_code: str | None
+
+
+
 class OutboundOrderItemCreate(BaseModel):
     product_id: int
     quantity: Decimal = Field(

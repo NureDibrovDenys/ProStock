@@ -216,8 +216,13 @@ class ShelfResponse(BaseModel):
     items_count: int = 0
     overloaded: bool = False
 
-
-class LpnContainerResponse(BaseModel):
+class InboundOrderLpnResponse(BaseModel):
     lpn_container_id: int
-    warehouse_id: int
-    qr: str
+    code: str #це значення з LpnContainer.qr
+    inbound_order_item_id: int
+    product_name: str
+    sku_code: str
+    package_type: str
+    quantity: Decimal
+    shelf_id: int | None
+    shelf_code: str | None

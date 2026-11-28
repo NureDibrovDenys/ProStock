@@ -33,6 +33,7 @@ from app.orders.schemas import (
     OutboundOrderItemResponse,
     PostOrderResult,
     StockLevelResponse,
+    InboundOrderLpnResponse
 )
 from app.products.models import Product
 from app.stock import service as stock_service
@@ -371,7 +372,8 @@ async def check_inbound_capacity(
 ) -> CapacityCheckResponse:
     _check_warehouse_access(current_user, warehouse_id)
 
-    parsed: list[tuple[int, Decimal, str]] = []
+    parsed: list[stock_service.IncomingItem] = []
+    
     for raw in items:
         try:
             product_id = int(raw.get("product_id"))
@@ -387,23 +389,30 @@ async def check_inbound_capacity(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail="Кількість має бути > 0",
             )
-        parsed.append((product_id, quantity, package_type))
+        parsed.append(
+            stock_service.IncomingItem(
+                product_id=product_id,
+                quantity=quantity,
+                package_type=package_type
+            )
+        )
 
     capacity = await fill_service.get_warehouse_capacity(session, warehouse_id)
     products = await stock_service.get_products(
-        session, [item[0] for item in parsed]
+        session, [item.product_id for item in parsed]
     )
 
     required_volume = Decimal("0")
     required_weight = Decimal("0")
-    for product_id, quantity, _package_type in parsed:
-        product = products.get(product_id)
+    for item in parsed:
+        product = products.get(item.product_id)
         if product is None:
             continue
+        
         required_volume += volume_m3(
             product.width, product.length, product.height
         ) * quantity
-        required_weight += Decimal(str(product.weight)) * quantity
+        required_weight += Decimal(str(product.weight)) * item.quantity
 
     shortages = await stock_service.place_incoming(
         session, warehouse_id, parsed, order_id=None
@@ -808,3 +817,25 @@ async def get_stock_levels(
         )
         for product_id, quantity in sorted(totals.items())
     ]
+
+
+
+@router.get(
+    "/{order_id}/lpn-containers",
+    response_model=list[InboundOrderLpnResponse],
+    summary="Отримати LPN-контейнери прихідної накладної",
+)
+async def list_inbound_order_lpn_containers(
+    order_id: int,
+    current_user: dict = Depends(require_authenticated),
+    session: AsyncSession = Depends(get_async_session),
+) -> list[InboundOrderLpnResponse]:
+    order = await crud.get_inbound_order(session, order_id)
+    if order is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Прихідну накладну не знайдено",
+        )
+
+    _check_warehouse_access(current_user, order.warehouse_id)
+    return await crud.list_inbound_order_lpn_containers(session, order_id)

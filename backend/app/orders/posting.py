@@ -45,9 +45,14 @@ async def post_inbound_order(
     _ensure_draft(status, order.invoice_number)
 
     items = [
-        (item.product_id, Decimal(str(item.quantity)), item.package_type)
-        for item in order.items
-    ]
+        stock_service.IncomingItem(
+            product_id=item.product_id,
+            quantity=item.quantity,
+            package_type=item.package_type,
+            inbound_order_item_id=item.id,
+    )
+    for item in order.items
+]
     if not items:
         raise OrderCannotBePostedError("Накладна без позицій не може бути проведена")
 

@@ -15,10 +15,14 @@ from app.core.enums import OrderStatus, SupplierStatus
 from app.orders.models import InboundOrder, InboundOrderItem
 from app.orders.schemas import (
     InboundOrderUpdate,
-    InboundOrderCreate
+    InboundOrderCreate,
+    InboundOrderLpnResponse
+    
 )
+from app.stock.models import LpnContainer
 from app.products.models import Product, Supplier
 from app.warehouses.models import Warehouse
+from app.warehouses.models import Shelf
 
 class InboundOrderNotFoundError(Exception):
     pass
@@ -28,6 +32,40 @@ class SupplierNotFoundError(Exception):
 
 class SupplierNotActiveError(Exception):
     pass
+
+
+async def list_inbound_order_lpn_containers(
+    session: AsyncSession,
+    order_id: int,
+) -> list[InboundOrderLpnResponse]:
+    statement = (
+        select(
+            LpnContainer.id.label("lpn_container_id"),
+            LpnContainer.qr.label("code"),
+            LpnContainer.inbound_order_item_id,
+            Product.name.label("product_name"),
+            Product.sku_code,
+            InboundOrderItem.package_type,
+            LpnContainer.quantity,
+            LpnContainer.shelf_id,
+            Shelf.code.label("shelf_code"),
+        )
+        .select_from(LpnContainer)
+        .join(
+            InboundOrderItem,
+            InboundOrderItem.id == LpnContainer.inbound_order_item_id,
+        )
+        .join(Product, Product.id == InboundOrderItem.product_id)
+        .outerjoin(Shelf, Shelf.id == LpnContainer.shelf_id)
+        .where(InboundOrderItem.inbound_order_id == order_id)
+        .order_by(LpnContainer.id)
+    )
+
+    result = await session.execute(statement)
+    return [
+        InboundOrderLpnResponse.model_validate(row)
+        for row in result.mappings()
+    ]
 
 def _ensure_supplier_active(supplier: Supplier) -> None:
     # Неактивний (архів) або заблокований постачальник не бере участі в нових поставках

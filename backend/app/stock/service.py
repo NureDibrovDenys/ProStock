@@ -73,6 +73,13 @@ class CapacityShortage:
             "reason": self.reason,
         }
 
+@dataclass(frozen=True)
+class IncomingItem:
+    product_id: int
+    quantity: Decimal
+    package_type: str
+    inbound_order_item_id: int | None = None 
+
 class InsufficientStockError(StockError):
     
 
@@ -187,115 +194,127 @@ async def _used_capacity(
 async def place_incoming(
     session: AsyncSession,
     warehouse_id: int,
-    items: list[tuple[int, Decimal, str]],
+    items: list[IncomingItem],
     *,
     user_id: int | None = None,
     order_id: int | None = None,
 ) -> list[CapacityShortage]:
-    
+    posting = order_id is not None
+    if posting and any(item.inbound_order_item_id is None for item in items):
+        raise ValueError("Для проведення потрібен ID кожної позиції накладної")
+
     shelves = await _active_shelves(session, warehouse_id)
-    used = await _used_capacity(session, warehouse_id, for_update=True)
-    products = await get_products(session, [item[0] for item in items])
+    used = await _used_capacity(session, warehouse_id, for_update=posting)
+    products = await get_products(session, [item.product_id for item in items])
 
     existing = {
-        (item.shelf_id, item.product_id, item.package_type): item
-        for item in await get_stock_items(session, warehouse_id, for_update=True)
+        (stock_item.shelf_id, stock_item.product_id, stock_item.package_type): stock_item
+        for stock_item in await get_stock_items(
+            session, warehouse_id, for_update=posting
+        )
     }
-
+    occupied_keys = set(existing)
     shortages: list[CapacityShortage] = []
 
-    for product_id, quantity, package_type in items:
-        product = products.get(product_id)
+    for item in items:
+        product = products.get(item.product_id)
         if product is None:
             continue
+
         unit_volume = volume_m3(product.width, product.length, product.height)
         unit_weight = Decimal(str(product.weight))
-        remaining = Decimal(str(quantity))
-        placed = ZERO
-
-        if unit_volume <= 0 or unit_weight <= 0:
-            unit_volume = ZERO
+        placed_by_shelf: dict[int, Decimal] = {}
 
         ordered_shelves = sorted(
             shelves,
             key=lambda shelf: (
-                0
-                if (shelf.id, product_id, package_type) in existing
-                else 1,
+                (shelf.id, item.product_id, item.package_type) not in occupied_keys,
                 shelf.id,
             ),
         )
 
-        for shelf in ordered_shelves:
-            if remaining <= 0:
+        for quantity in split_into_packages(item.quantity, product.units_per_package):
+            package_volume = unit_volume * quantity
+            package_weight = unit_weight * quantity
+
+            for shelf in ordered_shelves:
+                used_volume, used_weight = used.get(shelf.id, (ZERO, ZERO))
+                new_volume = used_volume + package_volume
+                new_weight = used_weight + package_weight
+
+                if new_volume > volume_m3(shelf.width, shelf.length, shelf.height):
+                    continue
+                if new_weight > Decimal(str(shelf.max_weight)):
+                    continue
+
+                used[shelf.id] = (new_volume, new_weight)
+                occupied_keys.add((shelf.id, item.product_id, item.package_type))
+                placed_by_shelf[shelf.id] = (
+                    placed_by_shelf.get(shelf.id, ZERO) + quantity
+                )
+
+                if posting:
+                    await create_lpn_container(
+                        session,
+                        warehouse_id,
+                        inbound_order_item_id=item.inbound_order_item_id,
+                        shelf_id=shelf.id,
+                        quantity=quantity,
+                    )
                 break
-            used_volume, used_weight = used.get(shelf.id, (ZERO, ZERO))
-            free_volume = volume_m3(shelf.width, shelf.length, shelf.height) - used_volume
-            free_weight = Decimal(str(shelf.max_weight)) - used_weight
-            if free_volume <= 0 or free_weight <= 0:
-                continue
+            else:
+                # Для цього короба не знайшлося жодної полиці.
+                break
 
-            by_volume = free_volume / unit_volume if unit_volume > 0 else Decimal("1e12")
-            by_weight = free_weight / unit_weight if unit_weight > 0 else Decimal("1e12")
-            capacity = min(by_volume, by_weight, remaining)
-            take = capacity.quantize(QUANTITY_STEP, rounding=ROUND_DOWN)
-            if take <= 0:
-                continue
+        placed = sum(placed_by_shelf.values(), ZERO)
+        if placed < item.quantity:
+            shortages.append(
+                CapacityShortage(
+                    product_id=item.product_id,
+                    product_name=product.name,
+                    sku_code=product.sku_code,
+                    requested=item.quantity,
+                    placed=placed,
+                    reason="Недостатньо місця для розміщення цілого короба",
+                )
+            )
 
-            key = (shelf.id, product_id, package_type)
+        if not posting:
+            continue
+
+        for shelf_id, quantity in placed_by_shelf.items():
+            key = (shelf_id, item.product_id, item.package_type)
             stock_item = existing.get(key)
+
             if stock_item is None:
                 stock_item = StockItem(
-                    product_id=product_id,
-                    shelf_id=shelf.id,
+                    product_id=item.product_id,
+                    shelf_id=shelf_id,
                     warehouse_id=warehouse_id,
-                    quantity=take,
-                    package_type=package_type,
+                    quantity=quantity,
+                    package_type=item.package_type,
                 )
                 session.add(stock_item)
                 existing[key] = stock_item
             else:
-                stock_item.quantity = Decimal(str(stock_item.quantity)) + take
+                stock_item.quantity += quantity
 
             session.add(
                 StockMovement(
-                    product_id=product_id,
-                    shelf_id=shelf.id,
+                    product_id=item.product_id,
+                    shelf_id=shelf_id,
                     warehouse_id=warehouse_id,
-                    quantity=take,
+                    quantity=quantity,
                     movement_type=StockMovementType.INBOUND_ORDER,
                     order_id=order_id,
                     created_by_user_id=user_id,
                 )
             )
 
-            used[shelf.id] = (
-                used_volume + unit_volume * take,
-                used_weight + unit_weight * take,
-            )
-            remaining -= take
-            placed += take
+    if posting and not shortages:
+        await session.flush()
 
-        if remaining > 0:
-            reason = (
-                "на складі немає жодної активної полиці"
-                if not shelves
-                else "недостатньо вільного місця за об'ємом і вагою"
-            )
-            shortages.append(
-                CapacityShortage(
-                    product_id=product_id,
-                    product_name=product.name,
-                    sku_code=product.sku_code,
-                    requested=Decimal(str(quantity)),
-                    placed=placed,
-                    reason=reason,
-                )
-            )
-
-    await session.flush()
     return shortages
-
 async def check_availability(
     session: AsyncSession,
     warehouse_id: int,
@@ -418,6 +437,10 @@ async def delete_stock_for_warehouse(session: AsyncSession, warehouse_id: int) -
 async def create_lpn_container(
     session: AsyncSession,
     warehouse_id: int,
+    *,
+    inbound_order_item_id: int | None = None,
+    shelf_id: int | None = None,
+    quantity: Decimal | None = None,
 ) -> LpnContainer:
     result = await session.execute(
         text(
@@ -431,8 +454,12 @@ async def create_lpn_container(
     container = LpnContainer(
         id=container_id,
         warehouse_id=warehouse_id,
+        inbound_order_item_id=inbound_order_item_id,
+        shelf_id=shelf_id,
+        quantity=quantity,
         qr=f"LPN-{container_id:07d}",
     )
+
     session.add(container)
     await session.flush()
 
