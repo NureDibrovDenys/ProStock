@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from decimal import Decimal
 from sqlalchemy import (
     BigInteger,
@@ -639,6 +640,22 @@ class Rack(Base):
         Integer,
         nullable=False
     )
+    # Загальна висота стелажа: полиці, створені з мапи, ділять її порівну
+    height: Mapped[Decimal] = mapped_column(
+        "rack_height",
+        Numeric(8, 2),
+        nullable=False,
+        default=Decimal("2.00"),
+        server_default=text("2.00")
+    )
+    # Вантажопідйомність кожної полиці, створеної з мапи
+    shelf_max_weight: Mapped[Decimal] = mapped_column(
+        "shelf_max_weight",
+        Numeric(10, 3),
+        nullable=False,
+        default=Decimal("100.000"),
+        server_default=text("100.000")
+    )
 
     warehouse: Mapped["Warehouse"] = relationship(back_populates="racks")
     shelves: Mapped[list["Shelf"]] = relationship(
@@ -660,13 +677,25 @@ class Rack(Base):
             name="check_rack_rotation_angle",
         ),
         CheckConstraint(
-            "shelves_count > 0",
+            "shelves_count >= 0",
             name="check_rack_shelves_count_min",
         ),
+        CheckConstraint(
+            "rack_height > 0",
+            name="check_rack_height_min",
+        ),
+        CheckConstraint(
+            "shelf_max_weight > 0",
+            name="check_rack_shelf_max_weight_min",
+        ),
     )
-    
+
     @validates("width")
     def validate_rack_width(self, key, value):
+        return validate_positive_decimal(key, value)
+
+    @validates("height", "shelf_max_weight")
+    def validate_rack_shelf_template(self, key, value):
         return validate_positive_decimal(key, value)
     
     @validates("length")
@@ -679,14 +708,26 @@ class Rack(Base):
     
     @validates("shelves_count")
     def validate_shelves_count(self, key, value):
-        if value <= 0:
+        if value < 0:
             raise ValueError(
-                f"Атрибут {key!r} має бути >= 1 (отримано: {value!r})"
+                f"Атрибут {key!r} має бути >= 0 (отримано: {value!r})"
             )
         return value
 
     def __repr__(self) -> str:
         return f"Rack(id={self.id!r}, code={self.code!r})"
+
+def shelf_code_order(shelf: "Shelf") -> list[int | str]:
+    """
+    Ключ «природного» сортування полиць: 1, 2, ..., 10 і A-1, A-2, ..., A-10,
+    а не 1, 10, 2 як при сортуванні рядків (ORDER BY shelf_code).
+    """
+    # re.split із групою чергує текст і числа, тож на однакових позиціях однакові типи
+    return [
+        int(part) if index % 2 else part.lower()
+        for index, part in enumerate(re.split(r"(\d+)", shelf.code))
+    ]
+
 
 class Shelf(Base):
     __tablename__ = 'shelf'

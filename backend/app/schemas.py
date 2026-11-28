@@ -12,6 +12,10 @@ _as_number = PlainSerializer(float, return_type=float, when_used="json")
 Numeric_MAX_8_2 = Annotated[Decimal, condecimal(max_digits=8, decimal_places= 2), _as_number]
 Numeric_MAX_10_2 = Annotated[Decimal, condecimal(max_digits=10, decimal_places= 2), _as_number]
 Numeric_MAX_5_2 = Annotated[Decimal, condecimal(max_digits=5, decimal_places= 2), _as_number]
+Numeric_MAX_10_3 = Annotated[Decimal, condecimal(max_digits=10, decimal_places= 3), _as_number]
+
+# Нижня межа висоти полиці, яку стелаж отримує, коли ділить свою висоту між полицями
+MIN_SHELF_HEIGHT = Decimal("0.05")
 
 class GridSchema(BaseModel):
     cell_size: Numeric_MAX_8_2 = Field(Decimal("1.0"), gt=0, description="Розмір клітинки сітки")
@@ -63,7 +67,13 @@ class RackSchema(BaseModel):
     width: Numeric_MAX_8_2 = Field(..., gt=0, description="Ширина стелажа")
     length: Numeric_MAX_8_2 = Field(..., gt=0, description="Довжина стелажа")
     rotation_angle: float = Field(0.0, ge=0, lt=360, description="Кут повороту в градусах [0, 360)")
-    shelves_count: int = Field(..., ge=1, description="Кількість полиць")
+    shelves_count: int = Field(..., ge=0, le=50, description="Кількість полиць")
+    height: Numeric_MAX_8_2 = Field(
+        Decimal("2.00"), gt=0, description="Загальна висота стелажа, м (ділиться між полицями порівну)"
+    )
+    shelf_max_weight: Numeric_MAX_10_3 = Field(
+        Decimal("100"), gt=0, description="Вантажопідйомність однієї полиці, кг"
+    )
     fill_percent: float | None = None
     volume_fill_percent: float | None = None
     weight_fill_percent: float | None = None
@@ -71,6 +81,15 @@ class RackSchema(BaseModel):
     total_volume_m3: float | None = None
     used_weight_kg: float | None = None
     total_max_weight_kg: float | None = None
+
+    @model_validator(mode="after")
+    def shelves_must_fit_in_height(self):
+        if self.shelves_count and self.height / self.shelves_count < MIN_SHELF_HEIGHT:
+            raise ValueError(
+                f"Стелаж '{self.rack_code}' заввишки {self.height} м не вміщує "
+                f"{self.shelves_count} полиць: на полицю має припадати щонайменше {MIN_SHELF_HEIGHT} м"
+            )
+        return self
 
 class ZoneSchema(BaseModel):
     zone_id: int | None = None

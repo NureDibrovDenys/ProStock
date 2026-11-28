@@ -224,7 +224,7 @@ async def test_rack_without_shelves_reports_zero_fill(client: AsyncClient):
 
     summary = (await client.get(f"{API}/warehouses/{fixture['warehouse_id']}/racks", headers=auth(token))).json()
     assert summary[0]["fill_percent"] == 0.0
-    # shelves_count тут - планова кількість із мапи (fallback, коли записів полиць немає), тож не перевіряємо
+    assert summary[0]["shelves_count"] == 0
 
 
 async def test_shrinking_loaded_shelf_marks_it_overloaded(client: AsyncClient):

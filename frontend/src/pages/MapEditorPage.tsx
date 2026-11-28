@@ -35,11 +35,14 @@ import {
 import {
   DEFAULT_NAMES,
   DEFAULT_PARTITION_THICKNESS,
+  DEFAULT_RACK_HEIGHT,
+  DEFAULT_SHELF_MAX_WEIGHT,
   MIN_PARTITION_LENGTH,
   OBSTACLE_TYPES,
   POINT_TYPES,
   RACK_PRESETS,
   findConflicts,
+  shelfHeightOf,
   fromApi,
   isPartition,
   isRoom,
@@ -800,7 +803,9 @@ function Editor({
         h,
         a: 0,
       };
-      if (draft.t === 'rack') Object.assign(base, { name: nextRackCode(objs), shelves: P.s });
+      if (draft.t === 'rack') {
+        Object.assign(base, { name: nextRackCode(objs), shelves: P.s, rackHeight: P.rh, shelfMaxWeight: P.mw });
+      }
       if (draft.t === 'obst') base.obstacleType = 'column';
       if (draft.t === 'zin' || draft.t === 'zstore' || draft.t === 'zout') base.cap = null;
       setObjs((os) => [...os, base]);
@@ -1341,14 +1346,16 @@ function Editor({
               className={cx(styles.btn, styles.btnPreset, preset === i && styles.btnOn)}
               onClick={() => {
                 setPreset(i);
-                if (selected && selected.t === 'rack') upd(selected.id, { w: p.w, h: p.h, shelves: p.s });
+                if (selected && selected.t === 'rack') {
+                  upd(selected.id, { w: p.w, h: p.h, shelves: p.s, rackHeight: p.rh, shelfMaxWeight: p.mw });
+                }
                 else pick('rack');
               }}
             >
               {p.n}
               <br />
               <small>
-                {p.w} × {p.h} м · {p.s} пол.
+                {p.w} × {p.h} × {p.rh} м · {p.s} пол.
               </small>
             </button>
           ))}
@@ -1552,13 +1559,33 @@ function Properties({
         </>
       )}
       {o.t === 'rack' && (
-        <NumField
-          label="Полиць"
-          value={o.shelves ?? 1}
-          step={1}
-          min={1}
-          onChange={(n) => onChange({ shelves: Math.max(1, Math.round(n)) })}
-        />
+        <>
+          <NumField
+            label="Висота стелажа, м"
+            value={o.rackHeight ?? DEFAULT_RACK_HEIGHT}
+            step={0.1}
+            min={0.1}
+            onChange={(rackHeight) => onChange({ rackHeight: Math.max(0.1, rackHeight) })}
+          />
+          <NumField
+            label="Полиць"
+            value={o.shelves ?? 1}
+            step={1}
+            min={1}
+            onChange={(n) => onChange({ shelves: Math.max(1, Math.min(50, Math.round(n))) })}
+          />
+          <NumField
+            label="Вантажопідйомність полиці, кг"
+            value={o.shelfMaxWeight ?? DEFAULT_SHELF_MAX_WEIGHT}
+            step={10}
+            min={1}
+            onChange={(shelfMaxWeight) => onChange({ shelfMaxWeight: Math.max(1, shelfMaxWeight) })}
+          />
+          <p className={styles.muted}>
+            Полиця: {o.w.toFixed(2)} × {o.h.toFixed(2)} × {shelfHeightOf(o).toFixed(2)} м. Полиці створюються й оновлюються під час
+            збереження мапи; змінені вручну на сторінці стелажа розміри не перезаписуються.
+          </p>
+        </>
       )}
       {isZone && (
         <NumField
