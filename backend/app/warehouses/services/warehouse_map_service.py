@@ -9,6 +9,11 @@ from sqlalchemy.orm import selectinload
 
 from app.schemas import WarehouseMapUpdateSchema
 from app.warehouses.services import fill_service
+from app.warehouses.services.rack_shelves_service import (
+    ShelfTemplate,
+    ShelvesWithStockRemoved,
+    sync_rack_shelves,
+)
 from app.warehouses.models import (
     Rack,
     Warehouse,
@@ -63,6 +68,8 @@ _COLLECTIONS: dict[str, tuple[type, str, dict[str, str]]] = {
         "length": "length",
         "rotation_angle": "rotation_angle",
         "shelves_count": "shelves_count",
+        "height": "height",
+        "shelf_max_weight": "shelf_max_weight",
     }),
 }
 
@@ -154,6 +161,7 @@ class WarehouseMapService:
                 selectinload(Warehouse.grids),
                 selectinload(Warehouse.walls),
                 *(selectinload(getattr(Warehouse, collection)) for collection in _COLLECTIONS),
+                selectinload(Warehouse.racks).selectinload(Rack.shelves),
             )
         )
         if for_update:
@@ -179,6 +187,7 @@ class WarehouseMapService:
     ) -> dict[str, Any]:
         
         warehouse = await cls._load_warehouse(session, warehouse_id, for_update=True)
+        previous_templates = {rack.id: ShelfTemplate.of(rack) for rack in warehouse.racks}
 
         cls._sync_grid(warehouse, map_data)
         cls._sync_walls(warehouse, map_data)
@@ -199,6 +208,9 @@ class WarehouseMapService:
                 if loaded:
                     raise RacksWithStockRemoved(loaded)
             setattr(warehouse, collection, synced)
+
+        # Полиці - фактична місткість стелажа, без них розміщення товару бачить 0 м³
+        await sync_rack_shelves(session, warehouse_id, warehouse.racks, previous_templates)
 
         if warehouse.walls:
             area = _polygon_area(warehouse.walls)
