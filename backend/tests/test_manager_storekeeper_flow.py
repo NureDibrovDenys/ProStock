@@ -90,22 +90,30 @@ async def test_full_flow_admin_manager_storekeeper(client: AsyncClient):
     assert forbidden.status_code == 403
 
 async def test_manager_cannot_escalate_role_on_create(client: AsyncClient):
-    
     admin_token = await login(client, ADMIN)
     manager = await _admin_creates_manager(client, admin_token)
     await _assign_warehouse(client, admin_token, manager["user_id"], 1)
     manager_token = await login(client, (manager["user_email"], manager["password"]))
 
     other_warehouse = await _create_second_warehouse()
-    response = await client.post(
+
+    # Схема створення комірника сувора: роль і склад не приймаються взагалі
+    escalated = await client.post(
         STOREKEEPERS,
         headers=auth(manager_token),
         json=_storekeeper_payload(role="administrator", warehouse_id=other_warehouse),
     )
-    assert response.status_code == 201, response.text
-    body = response.json()
+    assert escalated.status_code == 422, escalated.text
+    rejected = {error["loc"][-1] for error in escalated.json()["detail"]}
+    assert {"role", "warehouse_id"} <= rejected
+
+    payload = _storekeeper_payload()
+    created = await client.post(STOREKEEPERS, headers=auth(manager_token), json=payload)
+    assert created.status_code == 201, created.text
+    body = created.json()
     assert body["role"] == "storekeeper"
     assert body["warehouse_id"] == 1
+
 
 async def test_storekeeper_creation_validation(client: AsyncClient):
     admin_token = await login(client, ADMIN)
