@@ -283,24 +283,42 @@ async def place_incoming(
         )
 
         for quantity in split_into_packages(item.quantity, product.units_per_package):
-            package_volume = unit_volume * quantity
-            package_weight = unit_weight * quantity
+            units_per_package = product.units_per_package
+
+        for package_quantity in split_into_packages(item.quantity, units_per_package):
+            package_remaining = package_quantity
 
             for shelf in ordered_shelves:
                 used_volume, used_weight = used.get(shelf.id, (ZERO, ZERO))
-                new_volume = used_volume + package_volume
-                new_weight = used_weight + package_weight
-
-                if new_volume > volume_m3(shelf.width, shelf.length, shelf.height):
-                    continue
-                if new_weight > Decimal(str(shelf.max_weight)):
-                    continue
-
-                used[shelf.id] = (new_volume, new_weight)
-                occupied_keys.add((shelf.id, item.product_id, item.package_type))
-                placed_by_shelf[shelf.id] = (
-                    placed_by_shelf.get(shelf.id, ZERO) + quantity
+                free_volume = (
+                    volume_m3(shelf.width, shelf.length, shelf.height) - used_volume
                 )
+                free_weight = Decimal(str(shelf.max_weight)) - used_weight
+
+                quantity = package_remaining
+                if units_per_package is None:
+                    if free_volume <= ZERO or free_weight <= ZERO:
+                        continue
+
+                    by_volume = free_volume / unit_volume if unit_volume > ZERO else quantity
+                    by_weight = free_weight / unit_weight if unit_weight > ZERO else quantity
+                    quantity = min(quantity, by_volume, by_weight).quantize(
+                        QUANTITY_STEP, rounding=ROUND_DOWN
+                    )
+                    if quantity <= ZERO:
+                        continue
+                elif (
+                    unit_volume * quantity > free_volume
+                    or unit_weight * quantity > free_weight
+                ):
+                    continue
+
+                used[shelf.id] = (
+                    used_volume + unit_volume * quantity,
+                    used_weight + unit_weight * quantity,
+                )
+                occupied_keys.add((shelf.id, item.product_id, item.package_type))
+                placed_by_shelf[shelf.id] = placed_by_shelf.get(shelf.id, ZERO) + quantity
 
                 if posting:
                     await create_lpn_container(
@@ -310,9 +328,12 @@ async def place_incoming(
                         shelf_id=shelf.id,
                         quantity=quantity,
                     )
-                break
-            else:
-                # Для цього короба не знайшлося жодної полиці.
+
+                package_remaining -= quantity
+                if package_remaining == ZERO:
+                    break
+
+            if package_remaining > ZERO:
                 break
 
         placed = sum(placed_by_shelf.values(), ZERO)
