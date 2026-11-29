@@ -1,0 +1,15 @@
+.preview {
+  display: flex;
+  justify-content: center;
+  padding: 8px 0 4px;
+}
+
+.cancel {
+  border: 1px solid var(--border, #dbdbdb);
+  background: transparent;
+  border-radius: 8px;
+  padding: 8px 14px;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}

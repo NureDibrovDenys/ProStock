@@ -209,3 +209,17 @@ class CapacityCheckResponse(BaseModel):
     shortages: list[CapacityShortageItem] = []
     # Пробний план: на які полиці ляже кожна позиція при проведенні зараз
     placements: list[ShelfPlacementItem] = []
+
+
+class LpnContainerResponse(BaseModel):
+    """LPN-контейнер (етикетка) для друку."""
+
+    lpn_container_id: int
+    qr: str
+    quantity: Decimal | None = None
+    shelf_id: int | None = None
+    shelf_code: str | None = None
+    rack_code: str | None = None
+    created_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
