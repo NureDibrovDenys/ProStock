@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Pencil, Plus, Trash2 } from 'lucide-react';
+import { Pencil, Plus, QrCode, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { toast } from 'react-toastify';
@@ -10,6 +10,7 @@ import { useAuth } from '../auth/AuthContext';
 import { Button } from '../components/Button';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { INACTIVE_REASONS, ShelfFormModal } from '../components/ShelfFormModal';
+import { ShelfQrModal, type ShelfQrTarget } from '../components/ShelfQrModal';
 import { NoWarehouseState } from '../components/NoWarehouseState';
 import { StatCard, StatGrid } from '../components/StatCard';
 import { ErrorState, LoadingState, PageHeader, ProgressBar } from '../components/ui';
@@ -51,6 +52,7 @@ export function RackPage() {
 
   const [modal, setModal] = useState<ShelfModalState | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Shelf | null>(null);
+  const [qrShelf, setQrShelf] = useState<ShelfQrTarget | null>(null);
 
   const deleteMutation = useMutation({
     mutationFn: (shelf: Shelf) => {
@@ -147,6 +149,22 @@ export function RackPage() {
                       return (
                         <tr key={shelf.shelf_id}>
                           <td className={styles.shelfName}>
+                            <button
+                              type="button"
+                              className={styles.iconButton}
+                              onClick={() =>
+                                setQrShelf({
+                                  shelfId: shelf.shelf_id,
+                                  shelfCode: shelf.shelf_code,
+                                  rackCode,
+                                  qr: shelf.qr,
+                                })
+                              }
+                              aria-label={`QR-етикетка полиці ${shelf.shelf_code}`}
+                              title="QR-етикетка"
+                            >
+                              <QrCode size={15} aria-hidden />
+                            </button>{' '}
                             {shelf.shelf_code}
                             {SHELF_STATUS_LABELS[shelf.status]}
                             {shelf.status === 'inactive' && shelf.inactive_reason && (
@@ -217,6 +235,8 @@ export function RackPage() {
           onClose={() => setModal(null)}
         />
       )}
+
+      {qrShelf && <ShelfQrModal shelf={qrShelf} onClose={() => setQrShelf(null)} />}
 
       {deleteTarget && (
         <ConfirmDialog
