@@ -17,6 +17,7 @@ import {
 } from '../api/orders';
 import { getProduct } from '../api/products';
 import { createTaskFromInboundOrder, getInboundOrderTask } from '../api/tasks';
+import { LpnLabelsCard } from '../components/LpnLabelsCard';
 import {
   UNIT_LABELS,
   type CapacityCheck,
@@ -437,6 +438,8 @@ function InboundOrderForm({ order, products }: { order: InboundOrder | null; pro
       )}
 
       {order && status === 'completed' && <OrderTaskPanel orderId={order.inbound_order_id} />}
+
+      {order && status === 'completed' && <LpnLabelsCard orderId={order.inbound_order_id} />}
 
       <div className={styles.layout}>
         <div className={styles.column}>

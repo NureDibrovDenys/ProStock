@@ -20,6 +20,7 @@ from app.orders import list_service
 from app.orders import posting
 from app.orders.models import InboundOrder, OutboundOrder
 from app.orders.schemas import (
+    LpnContainerResponse,
     CapacityCheckResponse,
     InboundOrderCreate,
     InboundOrderResponse,
@@ -840,3 +841,23 @@ async def get_stock_levels(
         )
         for product_id, quantity in sorted(totals.items())
     ]
+
+
+@router.get(
+    "/{order_id}/lpn-containers",
+    response_model=list[LpnContainerResponse],
+    summary="LPN-контейнери накладної для друку етикеток",
+)
+async def list_inbound_order_lpn_containers(
+    order_id: int,
+    current_user: dict = Depends(require_authenticated),
+    session: AsyncSession = Depends(get_async_session),
+):
+    inbound_order = await crud.get_inbound_order(session, order_id)
+    if inbound_order is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Inbound order with ID {order_id} was not found",
+        )
+    _check_warehouse_access(current_user, inbound_order.warehouse_id)
+    return await crud.list_inbound_order_lpn_containers(session, order_id)

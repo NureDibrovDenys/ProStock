@@ -628,3 +628,15 @@ export interface TaskScanResult {
   step_status: TaskStepStatus;
   next_step_id: number | null;
 }
+
+
+/** LPN-контейнер (етикетка) з проведеної прихідної накладної. */
+export interface LpnContainer {
+  lpn_container_id: number;
+  qr: string;
+  quantity: string | null;
+  shelf_id: number | null;
+  shelf_code: string | null;
+  rack_code: string | null;
+  created_at: string;
+}

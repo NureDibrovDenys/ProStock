@@ -315,3 +315,48 @@ async def delete_inbound_order(
             "The invoice cannot be deleted "
             "due to the existence of relates records"
         ) from e
+
+
+async def list_inbound_order_lpn_containers(
+    session: AsyncSession,
+    inbound_order_id: int,
+) -> list[dict[str, Any]]:
+    """LPN-контейнери, створені під час проведення накладної."""
+
+    from app.stock.models import LpnContainer
+    from app.warehouses.models import Rack, Shelf
+
+    stmt = (
+        select(
+            LpnContainer.id,
+            LpnContainer.qr,
+            LpnContainer.quantity,
+            LpnContainer.shelf_id,
+            LpnContainer.created_at,
+            Shelf.code,
+            Rack.code,
+        )
+        .outerjoin(Shelf, LpnContainer.shelf_id == Shelf.id)
+        .outerjoin(Rack, Shelf.rack_id == Rack.id)
+        .where(
+            LpnContainer.inbound_order_item_id.in_(
+                select(InboundOrderItem.id).where(
+                    InboundOrderItem.inbound_order_id == inbound_order_id
+                )
+            )
+        )
+        .order_by(LpnContainer.id)
+    )
+    rows = (await session.execute(stmt)).all()
+    return [
+        {
+            "lpn_container_id": row[0],
+            "qr": row[1],
+            "quantity": row[2],
+            "shelf_id": row[3],
+            "created_at": row[4],
+            "shelf_code": row[5],
+            "rack_code": row[6],
+        }
+        for row in rows
+    ]

@@ -515,10 +515,32 @@ async def delete_stock_for_warehouse(session: AsyncSession, warehouse_id: int) -
 
 
 
-async def create_lpn_container(session: AsyncSession, warehouse_id: int) -> LpnContainer:
-    container = LpnContainer(warehouse_id=warehouse_id, qr = f"LPN-{uuid4()}")
-    
+async def create_lpn_container(
+    session: AsyncSession,
+    warehouse_id: int,
+    *,
+    inbound_order_item_id: int | None = None,
+    shelf_id: int | None = None,
+    quantity: Decimal | None = None,
+) -> LpnContainer:
+    """Створює LPN-контейнер (одиницю зберігання) з унікальним QR.
+
+    Код генерується після INSERT, щоб бути коротким і послідовним:
+    ``LPN-0000025`` - його ж друкують на етикетці.
+    """
+
+    container = LpnContainer(
+        warehouse_id=warehouse_id,
+        inbound_order_item_id=inbound_order_item_id,
+        shelf_id=shelf_id,
+        quantity=quantity,
+        qr=f"LPN-{uuid4().hex[:12].upper()}",
+    )
+
     session.add(container)
     await session.flush()
-    
+
+    container.qr = f"LPN-{container.id:07d}"
+    await session.flush()
+
     return container

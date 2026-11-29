@@ -103,7 +103,7 @@ class _TaskQueueScreenState extends State<TaskQueueScreen> {
           return ListView.separated(
             padding: const EdgeInsets.all(16),
             itemCount: tasks.length,
-            separatorBuilder: (_, __) => const SizedBox(height: 12),
+            separatorBuilder: (_, _) => const SizedBox(height: 12),
             itemBuilder: (context, index) => TaskCard(
               task: tasks[index],
               onTap: () => _openTask(tasks[index]),
