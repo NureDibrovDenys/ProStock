@@ -85,16 +85,19 @@ async def test_manager_cannot_change_role_through_update(client: AsyncClient):
     created = await _create_storekeeper(client, manager_token)
 
     response = await client.patch(
-        f"{STOREKEEPERS}/{created['user_id']}",
+        f"{STOREKEEPERS}/{created["user_id"]}",
         headers=auth(manager_token),
         json={"role": "administrator", "warehouse_id": 999, "status": "inactive"},
     )
-    # Зайві поля ігноруються: роль, склад і статус не змінюються
-    assert response.status_code == 200, response.text
-    body = response.json()
-    assert body["role"] == "storekeeper"
-    assert body["warehouse_id"] == created["warehouse_id"]
-    assert body["status"] == "active"
+    # Схема оновлення не приймає роль, склад і статус — вони не можуть змінитися
+    assert response.status_code == 422, response.text
+    rejected = {error["loc"][-1] for error in response.json()["detail"]}
+    assert {"role", "warehouse_id", "status"} <= rejected
+
+    after = (await client.get(f"{STOREKEEPERS}/{created["user_id"]}", headers=auth(manager_token))).json()
+    assert after["role"] == "storekeeper"
+    assert after["warehouse_id"] == created["warehouse_id"]
+    assert after["status"] == "active"
 
 
 async def test_other_roles_cannot_use_manager_endpoints(client: AsyncClient):
