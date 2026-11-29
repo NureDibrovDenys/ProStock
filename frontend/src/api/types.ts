@@ -66,7 +66,12 @@ export interface MapRack {
   length: number;
   width: number;
   rotation_angle: number;
+  /** Кількість полиць. Бекенд створює / прибирає полиці до цього числа при збереженні мапи. */
   shelves_count: number;
+  /** Загальна висота стелажа, м - полиці, створені з мапи, ділять її порівну. */
+  height?: number;
+  /** Вантажопідйомність кожної полиці, створеної з мапи, кг. */
+  shelf_max_weight?: number;
 }
 
 export interface MapObstacle {
@@ -516,6 +521,12 @@ export interface CapacityCheck {
   free_m3: number;
   /** Загальна місткість полиць складу, м³. */
   total_m3: number;
+  /** Вага партії, кг. */
+  required_weight_kg: number;
+  /** Доступна вантажопідйомність полиць, кг. */
+  free_weight_kg: number;
+  /** Перелік товарів, які не вдалося розмістити. */
+  shortages: CapacityShortage[];
 }
 
 // ── Авторизація ───────────────────────────────────────────────────────────
