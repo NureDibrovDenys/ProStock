@@ -85,6 +85,8 @@ def _task_to_response(task: WarehouseTask) -> WarehouseTaskResponse:
                 product_name=step.product.name if step.product else "",
                 sku_code=step.product.sku_code if step.product else "",
                 target_shelf_id=step.target_shelf_id,
+                target_shelf_code=step.target_shelf.code if step.target_shelf else None,
+                target_shelf_qr=step.target_shelf.qr if step.target_shelf else None,
                 completed_by_user_id=step.completed_by_user_id,
                 planned_quantity=step.planned_quantity,
                 actual_quantity=step.actual_quantity,

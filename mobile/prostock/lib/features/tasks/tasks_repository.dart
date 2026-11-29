@@ -15,6 +15,8 @@ abstract interface class TasksApi {
   Future<ScanResult> scan(int taskId, int stepId, String qr);
 
   Future<WarehouseTask> completeStep(int taskId, int stepId);
+
+  Future<List<LpnContainer>> lpnContainers(int orderId);
 }
 
 /// Запити до `/api/v1/tasks`.
@@ -83,6 +85,21 @@ class TasksRepository implements TasksApi {
         data: const <String, dynamic>{},
       );
       return WarehouseTask.fromJson(response.data!);
+    } on DioException catch (e) {
+      throw ApiException.fromDio(e);
+    }
+  }
+
+  /// LPN-контейнери накладної для фази сканування контейнера.
+  @override
+  Future<List<LpnContainer>> lpnContainers(int orderId) async {
+    try {
+      final response = await _api.dio.get<List<dynamic>>(
+        '/inbound-orders/$orderId/lpn-containers',
+      );
+      return (response.data ?? [])
+          .map((item) => LpnContainer.fromJson(item as Map<String, dynamic>))
+          .toList();
     } on DioException catch (e) {
       throw ApiException.fromDio(e);
     }

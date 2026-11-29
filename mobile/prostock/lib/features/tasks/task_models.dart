@@ -1,6 +1,20 @@
 /// Моделі завдань комірника (відповіді `/api/v1/tasks`).
 library;
 
+enum TaskType { putaway, picking }
+
+TaskType parseTaskType(String value) => switch (value) {
+      'picking' => TaskType.picking,
+      _ => TaskType.putaway,
+    };
+
+extension TaskTypeLabel on TaskType {
+  String get label => switch (this) {
+        TaskType.putaway => 'Приймання',
+        TaskType.picking => 'Комплектування',
+      };
+}
+
 enum TaskStatus { queued, assigned, inProgress, completed, canceled }
 
 TaskStatus parseTaskStatus(String value) => switch (value) {
@@ -14,9 +28,9 @@ TaskStatus parseTaskStatus(String value) => switch (value) {
 
 extension TaskStatusLabel on TaskStatus {
   String get label => switch (this) {
-        TaskStatus.queued => 'У черзі',
+        TaskStatus.queued => 'Створено',
         TaskStatus.assigned => 'Призначено',
-        TaskStatus.inProgress => 'У роботі',
+        TaskStatus.inProgress => 'В процесі',
         TaskStatus.completed => 'Виконано',
         TaskStatus.canceled => 'Скасовано',
       };
@@ -43,6 +57,8 @@ class WarehouseTaskStep {
     required this.targetShelfId,
     required this.status,
     required this.order,
+    this.targetShelfCode,
+    this.targetShelfQr,
   });
 
   factory WarehouseTaskStep.fromJson(Map<String, dynamic> json) {
@@ -55,6 +71,8 @@ class WarehouseTaskStep {
       targetShelfId: json['target_shelf_id'] as int?,
       status: parseStepStatus(json['step_status'] as String? ?? 'pending'),
       order: json['step_order'] as int? ?? 0,
+      targetShelfCode: json['target_shelf_code'] as String?,
+      targetShelfQr: json['target_shelf_qr'] as String?,
     );
   }
 
@@ -64,6 +82,8 @@ class WarehouseTaskStep {
   final String plannedQuantity;
   final String actualQuantity;
   final int? targetShelfId;
+  final String? targetShelfCode;
+  final String? targetShelfQr;
   final TaskStepStatus status;
 
   /// Порядок виконання, який порахував бекенд (ABC + відстань до входу).
@@ -80,6 +100,9 @@ class WarehouseTask {
     required this.status,
     required this.priority,
     required this.steps,
+    this.type = TaskType.putaway,
+    this.createdAt,
+    this.inboundOrderId = 0,
   });
 
   factory WarehouseTask.fromJson(Map<String, dynamic> json) {
@@ -94,18 +117,42 @@ class WarehouseTask {
       status: parseTaskStatus(json['task_status'] as String? ?? 'new'),
       priority: json['priority'] as int? ?? 1,
       steps: steps,
+      type: parseTaskType(json['task_type'] as String? ?? 'putaway'),
+      createdAt: DateTime.tryParse(json['created_at'] as String? ?? ''),
+      inboundOrderId: json['inbound_order_id'] as int? ?? 0,
     );
   }
 
   final int id;
   final String invoiceNumber;
   final TaskStatus status;
+  final TaskType type;
+  final DateTime? createdAt;
+  final int inboundOrderId;
   final int priority;
   final List<WarehouseTaskStep> steps;
 
   int get completedSteps => steps.where((step) => !step.isPending).length;
 
   double get progress => steps.isEmpty ? 0 : completedSteps / steps.length;
+
+  /// Пріоритет 1–100 у вигляді 5 крапок, як у макеті.
+  int get priorityDots =>
+      priority <= 5 ? priority.clamp(1, 5) : (priority / 20).ceil().clamp(1, 5);
+
+  String get createdLabel {
+    final created = createdAt;
+    if (created == null) return '';
+    final local = created.toLocal();
+    final now = DateTime.now();
+    final time =
+        '${local.hour.toString().padLeft(2, '0')}:${local.minute.toString().padLeft(2, '0')}';
+    final today = DateTime(now.year, now.month, now.day);
+    final day = DateTime(local.year, local.month, local.day);
+    if (day == today) return 'Створено $time';
+    if (day == today.subtract(const Duration(days: 1))) return 'Вчора, $time';
+    return '${local.day.toString().padLeft(2, '0')}.${local.month.toString().padLeft(2, '0')}, $time';
+  }
 
   /// Перший невиконаний крок - саме з ним працює комірник.
   WarehouseTaskStep? get currentStep {
@@ -138,4 +185,34 @@ class ScanResult {
   final String shelfCode;
   final String rackCode;
   final int? nextStepId;
+}
+
+/// LPN-контейнер прихідної накладної (етикетка для сканування).
+class LpnContainer {
+  const LpnContainer({
+    required this.id,
+    required this.qr,
+    required this.quantity,
+    required this.shelfId,
+    required this.shelfCode,
+    required this.rackCode,
+  });
+
+  factory LpnContainer.fromJson(Map<String, dynamic> json) {
+    return LpnContainer(
+      id: json['lpn_container_id'] as int,
+      qr: json['qr'] as String? ?? '',
+      quantity: json['quantity']?.toString() ?? '0',
+      shelfId: json['shelf_id'] as int?,
+      shelfCode: json['shelf_code'] as String? ?? '',
+      rackCode: json['rack_code'] as String? ?? '',
+    );
+  }
+
+  final int id;
+  final String qr;
+  final String quantity;
+  final int? shelfId;
+  final String shelfCode;
+  final String rackCode;
 }
