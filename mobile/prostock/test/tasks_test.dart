@@ -1,0 +1,193 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import 'package:prostock/core/api_exception.dart';
+import 'package:prostock/features/tasks/task_detail_screen.dart';
+import 'package:prostock/features/tasks/task_models.dart';
+import 'package:prostock/features/tasks/task_queue_screen.dart';
+import 'package:prostock/features/tasks/tasks_repository.dart';
+
+WarehouseTask buildTask({
+  TaskStatus status = TaskStatus.inProgress,
+  TaskStepStatus firstStep = TaskStepStatus.pending,
+}) {
+  return WarehouseTask.fromJson({
+    'task_id': 7,
+    'invoice_number': 'INV-1',
+    'task_status': switch (status) {
+      TaskStatus.queued => 'new',
+      TaskStatus.assigned => 'assigned',
+      TaskStatus.inProgress => 'in_progress',
+      TaskStatus.completed => 'completed',
+      TaskStatus.canceled => 'canceled',
+    },
+    'priority': 1,
+    'steps': [
+      {
+        'step_id': 1,
+        'product_name': 'Коробка',
+        'sku_code': 'SKU-1',
+        'planned_quantity': '5.00',
+        'actual_quantity': '0.00',
+        'target_shelf_id': 3,
+        'step_status': firstStep == TaskStepStatus.completed ? 'completed' : 'pending',
+        'step_order': 0,
+      },
+      {
+        'step_id': 2,
+        'product_name': 'Пакет',
+        'sku_code': 'SKU-2',
+        'planned_quantity': '2.00',
+        'actual_quantity': '0.00',
+        'target_shelf_id': 4,
+        'step_status': 'pending',
+        'step_order': 1,
+      },
+    ],
+  });
+}
+
+class FakeTasksApi implements TasksApi {
+  FakeTasksApi({WarehouseTask? task}) : _task = task ?? buildTask();
+
+  WarehouseTask _task;
+  bool failScan = false;
+  int scanCalls = 0;
+
+  @override
+  Future<List<WarehouseTask>> queue() async => [_task];
+
+  @override
+  Future<WarehouseTask> task(int taskId) async => _task;
+
+  @override
+  Future<WarehouseTask> start(int taskId) async => _task;
+
+  @override
+  Future<ScanResult> scan(int taskId, int stepId, String qr) async {
+    scanCalls++;
+    if (failScan) {
+      throw const ApiException(
+        'QR-код не відповідає цільовій полиці: очікували R1-1, відскановано R2-1',
+        statusCode: 409,
+      );
+    }
+    return const ScanResult(
+      shelfId: 3,
+      shelfCode: 'R1-1',
+      rackCode: 'R1',
+      nextStepId: 2,
+    );
+  }
+
+  @override
+  Future<WarehouseTask> completeStep(int taskId, int stepId) async {
+    _task = buildTask(status: TaskStatus.completed, firstStep: TaskStepStatus.completed);
+    return _task;
+  }
+}
+
+void main() {
+  testWidgets('картка черги показує накладну, статус і прогрес', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: TaskCard(task: buildTask()),
+        ),
+      ),
+    );
+
+    expect(find.text('Накладна INV-1'), findsOneWidget);
+    expect(find.text('У роботі'), findsOneWidget);
+    expect(find.text('Кроків: 0 з 2'), findsOneWidget);
+  });
+
+  testWidgets('екран деталей показує кроки в порядку пріоритету', (tester) async {
+    final api = FakeTasksApi();
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: TaskDetailScreen(repository: api, taskId: 7),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('1. Коробка'), findsOneWidget);
+    expect(find.text('2. Пакет'), findsOneWidget);
+    expect(find.text('0 / 2 кроків'), findsOneWidget);
+    expect(find.text('Поточний крок'), findsOneWidget);
+    expect(find.text('поточний'), findsOneWidget);
+  });
+
+  testWidgets('успішне сканування показує полицю і дозволяє підтвердити крок',
+      (tester) async {
+    final api = FakeTasksApi();
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: TaskDetailScreen(repository: api, taskId: 7),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Сканувати QR'));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(find.byType(TextField), 'R1-1');
+    await tester.tap(find.text('Перевірити'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Полиця R1 · R1-1 підтверджена'), findsOneWidget);
+    expect(api.scanCalls, 1);
+
+    await tester.tap(find.text('Підтвердити крок'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Завдання виконано. Усі кроки розміщення підтверджені.'),
+        findsOneWidget);
+  });
+
+  testWidgets('розбіжність QR показує помилку і не дає підтвердити крок',
+      (tester) async {
+    final api = FakeTasksApi()..failScan = true;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: TaskDetailScreen(repository: api, taskId: 7),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Сканувати QR'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'R2-1');
+    await tester.tap(find.text('Перевірити'));
+    await tester.pumpAndSettle();
+
+    expect(
+      find.textContaining('QR-код не відповідає цільовій полиці'),
+      findsOneWidget,
+    );
+
+    final button = tester.widget<FilledButton>(
+      find.widgetWithText(FilledButton, 'Підтвердити крок'),
+    );
+    expect(button.onPressed, isNull);
+  });
+
+  testWidgets('порожня черга показує підказку', (tester) async {
+    final api = _EmptyTasksApi();
+
+    await tester.pumpWidget(
+      MaterialApp(home: Scaffold(body: TaskQueueScreen(repository: api))),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Черга порожня'), findsOneWidget);
+  });
+}
+
+class _EmptyTasksApi extends FakeTasksApi {
+  @override
+  Future<List<WarehouseTask>> queue() async => const [];
+}

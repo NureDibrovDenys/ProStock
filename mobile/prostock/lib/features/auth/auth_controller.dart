@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 
+import '../../core/api_client.dart';
 import '../../core/api_exception.dart';
 import '../../core/config.dart';
 import 'auth_repository.dart';
@@ -15,6 +16,9 @@ class AuthController extends ChangeNotifier {
   }
 
   final AuthRepository _repository;
+
+  /// HTTP-клієнт із поточною сесією - для репозиторіїв інших екранів.
+  ApiClient get api => _repository.api;
 
   AuthStatus _status = AuthStatus.unknown;
   AuthUser? _user;
