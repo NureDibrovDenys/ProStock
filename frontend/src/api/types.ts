@@ -569,3 +569,62 @@ export interface Session {
   /** Момент (ms), коли access-токен перестане діяти. */
   expiresAt: number;
 }
+
+/** Статус завдання комірника. */
+export type TaskStatus = 'new' | 'assigned' | 'in_progress' | 'completed' | 'canceled';
+
+/** Статус кроку розміщення. */
+export type TaskStepStatus = 'pending' | 'completed' | 'canceled';
+
+export interface WarehouseTaskStep {
+  step_id: number;
+  inbound_order_item_id: number;
+  product_id: number;
+  product_name: string;
+  sku_code: string;
+  target_shelf_id: number | null;
+  completed_by_user_id: number | null;
+  planned_quantity: string;
+  actual_quantity: string;
+  package_type: string;
+  step_status: TaskStepStatus;
+  step_order: number;
+}
+
+export interface WarehouseTaskAssignee {
+  user_id: number;
+  assigned_at: string;
+}
+
+export interface WarehouseTask {
+  task_id: number;
+  warehouse_id: number;
+  inbound_order_id: number;
+  invoice_number: string;
+  task_type: 'putaway' | 'picking';
+  task_status: TaskStatus;
+  priority: number;
+  assignees: WarehouseTaskAssignee[];
+  created_by_user_id: number;
+  notes: string | null;
+  created_at: string;
+  started_at: string | null;
+  completed_at: string | null;
+  steps: WarehouseTaskStep[];
+}
+
+export interface TaskQueueResponse {
+  total: number;
+  items: WarehouseTask[];
+}
+
+export interface TaskScanResult {
+  matched: boolean;
+  task_id: number;
+  step_id: number;
+  shelf_id: number;
+  shelf_code: string;
+  rack_code: string;
+  step_status: TaskStepStatus;
+  next_step_id: number | null;
+}

@@ -1,5 +1,5 @@
 import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, ArrowLeft, Check, Loader, Lock, MapPin, Pencil, Trash2, X } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, Check, ClipboardList, Loader, Lock, MapPin, Pencil, Trash2, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { toast } from 'react-toastify';
@@ -16,6 +16,7 @@ import {
   updateInboundOrder,
 } from '../api/orders';
 import { getProduct } from '../api/products';
+import { createTaskFromInboundOrder, getInboundOrderTask } from '../api/tasks';
 import {
   UNIT_LABELS,
   type CapacityCheck,
@@ -26,6 +27,8 @@ import {
   type PackageType,
   type Product,
   type ShelfPlacement,
+  type TaskStatus,
+  type WarehouseTask,
 } from '../api/types';
 import { Button } from '../components/Button';
 import { ProductPicker } from '../components/ProductPicker';
@@ -432,6 +435,8 @@ function InboundOrderForm({ order, products }: { order: InboundOrder | null; pro
           Накладна вже в статусі «{ORDER_STATUS_LABELS[status]}» - редагувати можна лише чернетки.
         </p>
       )}
+
+      {order && status === 'completed' && <OrderTaskPanel orderId={order.inbound_order_id} />}
 
       <div className={styles.layout}>
         <div className={styles.column}>
@@ -853,5 +858,87 @@ function PlanByShelf({ placements }: { placements: ShelfPlacement[] | undefined 
         ))}
       </ul>
     </>
+  );
+}
+
+const TASK_STATUS_LABELS: Record<TaskStatus, string> = {
+  new: 'у черзі',
+  assigned: 'призначено комірнику',
+  in_progress: 'у роботі',
+  completed: 'виконано',
+  canceled: 'скасовано',
+};
+
+const STEP_STATUS_LABELS: Record<WarehouseTask['steps'][number]['step_status'], string> = {
+  pending: 'очікує',
+  completed: 'виконано',
+  canceled: 'скасовано',
+};
+
+/** Дія менеджера: сформувати завдання комірника з проведеної накладної та бачити його статус. */
+function OrderTaskPanel({ orderId }: { orderId: number }) {
+  const queryClient = useQueryClient();
+  const taskQuery = useQuery({
+    queryKey: ['order-task', orderId],
+    queryFn: () => getInboundOrderTask(orderId),
+    retry: false,
+  });
+  const createTask = useMutation({
+    mutationFn: () => createTaskFromInboundOrder(orderId),
+    onSuccess: (task) => {
+      queryClient.setQueryData(['order-task', orderId], task);
+      void queryClient.invalidateQueries({ queryKey: ['tasks'] });
+      toast.success('Завдання комірника створено');
+    },
+    onError: (error) => {
+      toast.error(error instanceof ApiError ? error.message : 'Не вдалося створити завдання');
+    },
+  });
+
+  const task: WarehouseTask | undefined = taskQuery.data;
+  const notFound = taskQuery.isError && taskQuery.error instanceof ApiError && taskQuery.error.status === 404;
+
+  return (
+    <section className={styles.card} aria-label="Завдання комірника">
+      <h2 className={styles.cardTitle}>
+        <ClipboardList size={16} aria-hidden /> Завдання комірника
+      </h2>
+
+      {taskQuery.isPending && <p className={styles.info}>Перевіряємо статус завдання…</p>}
+      {taskQuery.isError && !notFound && <p className={styles.info}>Не вдалося отримати статус завдання.</p>}
+
+      {notFound && (
+        <>
+          <p className={styles.info}>
+            Завдання ще не створене. Комірник отримає чергу кроків розміщення за пріоритетом товарів.
+          </p>
+          <Button onClick={() => createTask.mutate()} disabled={createTask.isPending}>
+            {createTask.isPending ? 'Створюємо…' : 'Створити завдання'}
+          </Button>
+        </>
+      )}
+
+      {task && (
+        <>
+          <p className={styles.info}>
+            Статус: <strong>{TASK_STATUS_LABELS[task.task_status]}</strong> · кроків: {task.steps.length}
+            {task.assignees.length > 0 && ` · призначено: ${task.assignees.length}`}
+          </p>
+          {task.steps.length > 0 && (
+            <ol className={styles.planList}>
+              {task.steps.map((step) => (
+                <li key={step.step_id}>
+                  <span className={styles.planShelf}>{step.sku_code}</span>
+                  <span>
+                    {step.product_name} · {step.planned_quantity} од.
+                  </span>
+                  <span>{STEP_STATUS_LABELS[step.step_status]}</span>
+                </li>
+              ))}
+            </ol>
+          )}
+        </>
+      )}
+    </section>
   );
 }

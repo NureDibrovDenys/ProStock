@@ -2,10 +2,11 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Sequence
+from datetime import datetime, timezone
 from decimal import Decimal
 from logging import Logger
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload, selectinload
@@ -22,7 +23,13 @@ from app.core.enums import (
 from app.orders.crud import InboundOrderNotFoundError
 from app.orders.models import InboundOrder, InboundOrderItem
 from app.stock.models import StockItem
-from app.tasks.models import WarehouseTask, WarehouseTaskStep
+from app.tasks import priority as priority_service
+from app.tasks.models import (
+    WarehouseTask,
+    WarehouseTaskAssignee,
+    WarehouseTaskStep,
+)
+from app.tasks.priority import StepCandidate
 from app.tasks.schemas import PutawayTaskCreate
 from app.users.models import User
 from app.warehouses.models import Rack, Shelf
@@ -62,6 +69,7 @@ def _default_task_options() -> list[LoaderOption]:
             WarehouseTask.inbound_order,
             innerjoin=True,
         ),
+        selectinload(WarehouseTask.assignees),
         selectinload(WarehouseTask.steps).selectinload(WarehouseTaskStep.product),
     ]
 
@@ -163,7 +171,11 @@ async def _validate_assignee(
     Validates that the storekeeper exists, is active, has the right role,
     and belongs to the order's warehouse.
     """
-    assignee: User | None = await session.get(User, assigned_to_user_id)
+    assignee: User | None = await session.scalar(
+        select(User)
+        .options(joinedload(User.role))
+        .where(User.id == assigned_to_user_id)
+    )
 
     is_assignee_missing: bool = assignee is None
     if is_assignee_missing:
@@ -322,12 +334,14 @@ async def create_putaway_task_from_inbound_order(
         locked_order.invoice_number
     )
 
-    # 4. Validate the storekeeper (if assigned immediately)
-    has_assignee: bool = data.assigned_to_user_id is not None
-    if has_assignee:
+    # 4. Validate the storekeepers (if assigned immediately)
+    assignee_ids: list[int] = [
+        int(user_id) for user_id in (data.assignee_user_ids or [])
+    ]
+    for assignee_id in assignee_ids:
         await _validate_assignee(
             session,
-            assigned_to_user_id=data.assigned_to_user_id,
+            assigned_to_user_id=assignee_id,
             warehouse_id=locked_order.warehouse_id,
         )
 
@@ -336,8 +350,24 @@ async def create_putaway_task_from_inbound_order(
         await _resolve_target_shelves(session, locked_order, data)
     )
 
+    # 6. Order the steps: ABC-пріоритет товару, потім відстань до входу
+    candidates: list[StepCandidate] = [
+        StepCandidate(
+            inbound_order_item_id=item.id,
+            product_id=item.product_id,
+            target_shelf_id=target_shelves_by_item.get(item.id),
+            planned_quantity=item.quantity,
+        )
+        for item in locked_order.items
+    ]
+    ordered_candidates: list[StepCandidate] = await priority_service.order_steps(
+        session,
+        locked_order.warehouse_id,
+        candidates,
+    )
+
     initial_status = (
-        TaskStatus.ASSIGNED if has_assignee else TaskStatus.NEW
+        TaskStatus.ASSIGNED if assignee_ids else TaskStatus.NEW
     )
 
     task: WarehouseTask = WarehouseTask(
@@ -346,7 +376,6 @@ async def create_putaway_task_from_inbound_order(
         task_type=TaskType.PUTAWAY,
         task_status=initial_status,
         priority=data.priority,
-        assigned_to_user_id=data.assigned_to_user_id,
         created_by_user_id=created_by_user_id,
         notes=data.notes,
     )
@@ -355,20 +384,35 @@ async def create_putaway_task_from_inbound_order(
     try:
         await session.flush()
 
+        item_by_id = {item.id: item for item in locked_order.items}
+
         steps: list[WarehouseTaskStep] = [
             WarehouseTaskStep(
                 warehouse_task_id=task.id,
-                inbound_order_item_id=item.id,
-                product_id=item.product_id,
-                target_shelf_id=target_shelves_by_item.get(item.id),
-                planned_quantity=item.quantity,
+                inbound_order_item_id=candidate.inbound_order_item_id,
+                product_id=candidate.product_id,
+                target_shelf_id=candidate.target_shelf_id,
+                planned_quantity=candidate.planned_quantity,
                 actual_quantity=Decimal("0.00"),
-                package_type=item.package_type,
+                package_type=item_by_id[candidate.inbound_order_item_id].package_type,
                 step_status=TaskStepStatus.PENDING,
+                step_order=index,
             )
-            for item in locked_order.items
+            for index, candidate in enumerate(ordered_candidates)
         ]
         session.add_all(steps)
+
+        if assignee_ids:
+            session.add_all(
+                [
+                    WarehouseTaskAssignee(
+                        warehouse_task_id=task.id,
+                        user_id=assignee_id,
+                        assigned_at=datetime.now(tz=timezone.utc),
+                    )
+                    for assignee_id in assignee_ids
+                ]
+            )
 
         await session.commit()
     except IntegrityError as e:
@@ -399,3 +443,273 @@ async def create_putaway_task_from_inbound_order(
 
     created_task: WarehouseTask | None = await get_warehouse_task(session, task.id)
     return created_task
+
+
+# ── Черга комірника та виконання кроків ─────────────────────────────────────
+
+
+class TaskNotFoundError(Exception):
+    pass
+
+
+class StepNotFoundError(Exception):
+    pass
+
+
+class StepStateError(Exception):
+    pass
+
+
+class ShelfQrNotFoundError(Exception):
+    def __init__(self, qr: str) -> None:
+        super().__init__(f"Полицю з QR-кодом {qr!r} не знайдено на цьому складі")
+        self.qr = qr
+
+
+class QrMismatchError(Exception):
+    def __init__(self, expected_shelf: Shelf, scanned_shelf: Shelf) -> None:
+        super().__init__(
+            "QR-код не відповідає цільовій полиці: "
+            f"очікували {expected_shelf.code}, відскановано {scanned_shelf.code}"
+        )
+        self.expected_shelf_code = expected_shelf.code
+        self.scanned_shelf_code = scanned_shelf.code
+
+
+async def list_warehouse_tasks(
+    session: AsyncSession,
+    *,
+    warehouse_id: int,
+    statuses: Sequence[TaskStatus] | None = None,
+    user_id: int | None = None,
+    only_own_or_queue: bool = False,
+    limit: int = 50,
+    offset: int = 0,
+) -> tuple[list[WarehouseTask], int]:
+    """Черга завдань складу.
+
+    ``only_own_or_queue`` - режим комірника: бачить завдання, призначені йому,
+    та ще нікому не призначені (загальна черга).
+    """
+
+    conditions = [WarehouseTask.warehouse_id == warehouse_id]
+    if statuses:
+        conditions.append(WarehouseTask.task_status.in_(list(statuses)))
+
+    if only_own_or_queue:
+        assigned_to_user = (
+            select(WarehouseTaskAssignee.id)
+            .where(
+                WarehouseTaskAssignee.warehouse_task_id == WarehouseTask.id,
+                WarehouseTaskAssignee.user_id == user_id,
+            )
+            .exists()
+        )
+        has_any_assignee = (
+            select(WarehouseTaskAssignee.id)
+            .where(
+                WarehouseTaskAssignee.warehouse_task_id == WarehouseTask.id,
+            )
+            .exists()
+        )
+        conditions.append(or_(assigned_to_user, ~has_any_assignee))
+
+    total: int = int(
+        await session.scalar(
+            select(func.count())
+            .select_from(WarehouseTask)
+            .where(*conditions)
+        )
+        or 0
+    )
+
+    stmt = (
+        select(WarehouseTask)
+        .where(*conditions)
+        .options(*_default_task_options())
+        .order_by(
+            WarehouseTask.priority.desc(),
+            WarehouseTask.created_at.asc(),
+            WarehouseTask.id.asc(),
+        )
+        .limit(limit)
+        .offset(offset)
+    )
+    tasks = list((await session.scalars(stmt)).unique().all())
+    return tasks, total
+
+
+async def get_task_for_user(
+    session: AsyncSession,
+    task_id: int,
+) -> WarehouseTask | None:
+    return await get_warehouse_task(session, task_id)
+
+
+async def start_task(
+    session: AsyncSession,
+    task: WarehouseTask,
+    user_id: int,
+) -> WarehouseTask:
+    """Комірник бере завдання в роботу."""
+
+    is_finished: bool = task.task_status in (
+        TaskStatus.COMPLETED,
+        TaskStatus.CANCELED,
+    )
+    if is_finished:
+        raise StepStateError(
+            f"Завдання вже у статусі {task.task_status.value} і не може бути розпочате"
+        )
+
+    is_assignee: bool = any(
+        assignee.user_id == user_id for assignee in task.assignees
+    )
+    if not is_assignee:
+        task.assignees.append(WarehouseTaskAssignee(user_id=user_id))
+
+    if task.task_status != TaskStatus.IN_PROGRESS:
+        task.task_status = TaskStatus.IN_PROGRESS
+        task.started_at = datetime.now(tz=timezone.utc)
+
+    await session.commit()
+    refreshed = await get_warehouse_task(session, task.id)
+    assert refreshed is not None
+    return refreshed
+
+
+def _find_step(task: WarehouseTask, step_id: int) -> WarehouseTaskStep:
+    step = next((item for item in task.steps if item.id == step_id), None)
+    if step is None:
+        raise StepNotFoundError(
+            f"Крок {step_id} не знайдено в завданні {task.id}"
+        )
+    return step
+
+
+async def _next_pending_step(
+    task: WarehouseTask,
+    after_step: WarehouseTaskStep,
+) -> WarehouseTaskStep | None:
+    pending = [
+        item
+        for item in task.steps
+        if item.step_status == TaskStepStatus.PENDING and item.id != after_step.id
+    ]
+    pending.sort(key=lambda item: (item.step_order, item.id))
+    return pending[0] if pending else None
+
+
+async def scan_step(
+    session: AsyncSession,
+    task: WarehouseTask,
+    step_id: int,
+    qr: str,
+) -> tuple[WarehouseTaskStep, Shelf, str, int | None]:
+    """Перевіряє QR полиці для кроку розміщення."""
+
+    step: WarehouseTaskStep = _find_step(task, step_id)
+
+    is_pending: bool = step.step_status == TaskStepStatus.PENDING
+    if not is_pending:
+        raise StepStateError(
+            f"Крок {step_id} вже у статусі {step.step_status.value}"
+        )
+
+    shelf_stmt = (
+        select(Shelf)
+        .join(Rack, Shelf.rack_id == Rack.id)
+        .where(
+            Shelf.qr == qr,
+            Rack.warehouse_id == task.warehouse_id,
+        )
+    )
+    shelf: Shelf | None = await session.scalar(shelf_stmt)
+    if shelf is None:
+        raise ShelfQrNotFoundError(qr)
+
+    if step.target_shelf_id is not None and step.target_shelf_id != shelf.id:
+        expected: Shelf | None = await session.get(Shelf, step.target_shelf_id)
+        if expected is not None:
+            raise QrMismatchError(expected, shelf)
+
+    if step.target_shelf_id is None:
+        step.target_shelf_id = shelf.id
+
+    await session.commit()
+
+    rack: Rack | None = await session.get(Rack, shelf.rack_id)
+    next_step: WarehouseTaskStep | None = await _next_pending_step(task, step)
+    return step, shelf, rack.code if rack else "", next_step.id if next_step else None
+
+
+async def complete_step(
+    session: AsyncSession,
+    task: WarehouseTask,
+    step_id: int,
+    user_id: int,
+    actual_quantity: Decimal | None = None,
+) -> WarehouseTask:
+    """Підтверджує крок; коли всі кроки виконані - закриває завдання."""
+
+    step: WarehouseTaskStep = _find_step(task, step_id)
+
+    is_pending: bool = step.step_status == TaskStepStatus.PENDING
+    if not is_pending:
+        raise StepStateError(
+            f"Крок {step_id} вже у статусі {step.step_status.value}"
+        )
+
+    has_no_target_shelf: bool = step.target_shelf_id is None
+    if has_no_target_shelf:
+        raise StepStateError(
+            "Спочатку відскануйте QR полиці для цього кроку"
+        )
+
+    quantity: Decimal = (
+        step.planned_quantity
+        if actual_quantity is None
+        else Decimal(str(actual_quantity))
+    )
+    if quantity < 0:
+        raise StepStateError("Фактична кількість не може бути від'ємною")
+
+    step.actual_quantity = quantity
+    step.completed_by_user_id = user_id
+    step.step_status = TaskStepStatus.COMPLETED
+
+    if task.started_at is None:
+        task.started_at = datetime.now(tz=timezone.utc)
+    if task.task_status in (TaskStatus.NEW, TaskStatus.ASSIGNED):
+        task.task_status = TaskStatus.IN_PROGRESS
+
+    all_completed: bool = all(
+        item.step_status == TaskStepStatus.COMPLETED for item in task.steps
+    )
+    if all_completed:
+        task.task_status = TaskStatus.COMPLETED
+        task.completed_at = datetime.now(tz=timezone.utc)
+
+    await session.commit()
+    refreshed = await get_warehouse_task(session, task.id)
+    assert refreshed is not None
+    return refreshed
+
+
+async def get_active_task_for_order(
+    session: AsyncSession,
+    inbound_order_id: int,
+) -> WarehouseTask | None:
+    """Активне (не скасоване) завдання для прихідної накладної."""
+
+    stmt = (
+        select(WarehouseTask)
+        .where(
+            WarehouseTask.inbound_order_id == inbound_order_id,
+            WarehouseTask.task_status != TaskStatus.CANCELED,
+        )
+        .options(*_default_task_options())
+        .order_by(WarehouseTask.id.desc())
+        .limit(1)
+    )
+    return await session.scalar(stmt)

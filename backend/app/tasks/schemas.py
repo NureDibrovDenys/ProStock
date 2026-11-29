@@ -82,6 +82,7 @@ class WarehouseTaskStepResponse(BaseModel):
     actual_quantity: Decimal
     package_type: str
     step_status: TaskStepStatus
+    step_order: int = 0
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -103,3 +104,51 @@ class WarehouseTaskResponse(BaseModel):
     steps: list[WarehouseTaskStepResponse]
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class TaskQueueResponse(BaseModel):
+    """Сторінка черги завдань комірника."""
+
+    total: int
+    items: list[WarehouseTaskResponse]
+
+
+class StepScanRequest(BaseModel):
+    """Сканування QR полиці (або LPN) на кроці розміщення."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    qr: StrippedStr = Field(
+        ...,
+        min_length=1,
+        max_length=100,
+        description="Значення QR-коду, зчитане з полиці або короба",
+    )
+
+
+class StepScanResponse(BaseModel):
+    """Результат перевірки сканування."""
+
+    matched: bool
+    task_id: int
+    step_id: int
+    shelf_id: int
+    shelf_code: str
+    rack_code: str
+    step_status: TaskStepStatus
+    next_step_id: int | None
+
+
+class StepCompleteRequest(BaseModel):
+    """Підтвердження кроку розміщення."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    actual_quantity: Decimal | None = Field(
+        default=None,
+        ge=0,
+        description=(
+            "Скільки фактично розміщено; "
+            "якщо не вказано - планова кількість кроку"
+        ),
+    )
