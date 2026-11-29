@@ -39,8 +39,9 @@ async def post_inbound_order(
     session: AsyncSession,
     order: InboundOrder,
     user_id: int,
+    placements: list[stock_service.ShelfPlacement] | None = None,
 ) -> InboundOrder:
-    
+    """placements - якщо передано, сюди потрапить фактичне розміщення по полицях."""
     status = await _lock_order_status(session, order.id, InboundOrder)
     _ensure_draft(status, order.invoice_number)
 
@@ -57,6 +58,7 @@ async def post_inbound_order(
         items,
         user_id=user_id,
         order_id=order.id,
+        placements=placements,
     )
     if shortages:
         raise stock_service.InsufficientCapacityError(shortages)

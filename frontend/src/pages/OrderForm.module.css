@@ -541,3 +541,56 @@
     align-items: stretch;
   }
 }
+
+/* Рекомендовані полиці (пробний план розміщення) */
+.recommendation {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  margin-top: -2px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: var(--color-canvas);
+  font-size: 11px;
+  color: var(--color-muted);
+}
+
+.recommendation svg {
+  flex-shrink: 0;
+  align-self: center;
+  color: var(--color-primary);
+}
+
+.shelfChip {
+  padding: 1px 7px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-pill);
+  background: var(--color-surface);
+  color: var(--color-text);
+  white-space: nowrap;
+}
+
+.recommendationMissing {
+  color: #c62828;
+}
+
+.planList {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.planList li {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.planShelf {
+  font-weight: 600;
+}

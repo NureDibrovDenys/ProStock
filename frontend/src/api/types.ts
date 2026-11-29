@@ -476,6 +476,20 @@ export interface CapacityShortage {
   reason: string;
 }
 
+/**
+ * Частина позиції на конкретній полиці. У перевірці вміщуваності - рекомендація (пробний план),
+ * у відповіді проведення - фактичне розміщення; рахує один і той самий алгоритм бекенду.
+ */
+export interface ShelfPlacement {
+  product_id: number;
+  package_type: string;
+  shelf_id: number;
+  shelf_code: string;
+  rack_code: string;
+  /** Кількість в одиницях товару, рядок-Decimal. */
+  quantity: string;
+}
+
 export interface PostOrderResult {
   order_id: number;
   order_type: OrderType;
@@ -484,6 +498,8 @@ export interface PostOrderResult {
   items_count: number;
   total_quantity: string;
   processed_quantity: string;
+  /** Прихідна: куди ліг товар (старий бекенд поле не віддає). */
+  placements?: ShelfPlacement[];
 }
 
 /** Доступний залишок товару на поточному складі, в одиницях виміру товару. */
@@ -508,6 +524,8 @@ export interface CapacityCheck {
   free_weight_kg: number;
   /** Перелік товарів, які не вдалося розмістити. */
   shortages: CapacityShortage[];
+  /** Рекомендовані полиці для кожної позиції (старий бекенд поле не віддає). */
+  placements?: ShelfPlacement[];
 }
 
 // ── Авторизація ───────────────────────────────────────────────────────────
