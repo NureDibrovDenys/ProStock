@@ -35,7 +35,8 @@ export const checkInboundCapacity = (warehouseId: number, items: InboundOrderIte
   request<CapacityCheck>(`${INBOUND}/capacity-check`, {
     method: 'POST',
     query: { warehouse_id: warehouseId },
-    body: { items },
+    // Бекенд приймає саме список позицій (items: list[dict]), обгортка {items} давала 422
+    body: items,
   });
 
 export const getOutboundOrders = (query: { search?: string; order_status?: OrderStatus; page_size?: number } = {}) =>

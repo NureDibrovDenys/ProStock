@@ -71,6 +71,17 @@ class CapacityShortage:
             "reason": self.reason,
         }
 
+@dataclass(frozen=True)
+class ShelfPlacement:
+    """Скільки одиниць товару лягає на полицю: пробний план або фактичне розміщення."""
+
+    product_id: int
+    package_type: str
+    shelf_id: int
+    shelf_code: str
+    rack_code: str
+    quantity: Decimal
+
 class InsufficientStockError(StockError):
     
 
@@ -238,8 +249,10 @@ async def place_incoming(
     *,
     user_id: int | None = None,
     order_id: int | None = None,
+    placements: list[ShelfPlacement] | None = None,
 ) -> list[CapacityShortage]:
-    
+    """placements - якщо передано, сюди дописується, що й на яку полицю покладено.
+    Так пробний план (перевірка вміщуваності) і проведення використовують один алгоритм."""
     shelves = await _active_shelves(session, warehouse_id)
     used = await _used_capacity(session, warehouse_id, for_update=True)
     products = await get_products(session, [item[0] for item in items])
@@ -322,6 +335,17 @@ async def place_incoming(
             )
             remaining -= take
             placed += take
+            if placements is not None:
+                placements.append(
+                    ShelfPlacement(
+                        product_id=product_id,
+                        package_type=package_type,
+                        shelf_id=shelf.id,
+                        shelf_code=shelf.code,
+                        rack_code=shelf.rack.code,
+                        quantity=take,
+                    )
+                )
 
         if remaining > 0:
             reason = _get_capacity_shortage_reason(

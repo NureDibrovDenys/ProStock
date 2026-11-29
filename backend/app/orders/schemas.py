@@ -142,6 +142,16 @@ class CapacityShortageItem(BaseModel):
     unplaced: str
     reason: str
 
+class ShelfPlacementItem(BaseModel):
+    """Рекомендована (у пробному плані) або фактична полиця для частини позиції."""
+
+    product_id: int
+    package_type: str
+    shelf_id: int
+    shelf_code: str
+    rack_code: str
+    quantity: str
+
 class PostOrderResult(BaseModel):
     
 
@@ -152,6 +162,8 @@ class PostOrderResult(BaseModel):
     items_count: int
     total_quantity: str
     processed_quantity: str
+    # Для прихідної: куди фактично ліг товар (той самий алгоритм, що й у пробному плані)
+    placements: list[ShelfPlacementItem] = []
 
 class OrderListItem(BaseModel):
     
@@ -195,3 +207,5 @@ class CapacityCheckResponse(BaseModel):
     required_weight_kg: float = 0.0
     free_weight_kg: float = 0.0
     shortages: list[CapacityShortageItem] = []
+    # Пробний план: на які полиці ляже кожна позиція при проведенні зараз
+    placements: list[ShelfPlacementItem] = []

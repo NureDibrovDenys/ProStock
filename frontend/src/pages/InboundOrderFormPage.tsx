@@ -1,5 +1,5 @@
 import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, ArrowLeft, Check, Loader, Lock, Pencil, Trash2, X } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, Check, Loader, Lock, MapPin, Pencil, Trash2, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { toast } from 'react-toastify';
@@ -25,6 +25,7 @@ import {
   type OrderStatus,
   type PackageType,
   type Product,
+  type ShelfPlacement,
 } from '../api/types';
 import { Button } from '../components/Button';
 import { ProductPicker } from '../components/ProductPicker';
@@ -281,7 +282,11 @@ function InboundOrderForm({ order, products }: { order: InboundOrder | null; pro
     onSuccess: (result) => {
       void queryClient.invalidateQueries({ queryKey: ['inbound-orders'] });
       void queryClient.invalidateQueries({ queryKey: ['orders'] });
-      toast.success(`Накладну ${inboundNumber(result.order_id)} проведено`);
+      const shelves = new Set((result.placements ?? []).map((p) => p.shelf_id)).size;
+      toast.success(
+        `Накладну ${inboundNumber(result.order_id)} проведено` +
+          (shelves ? ` - товар розміщено на ${shelves} ${plural(shelves, ['полиці', 'полицях', 'полицях'])}` : ''),
+      );
       navigate('/orders');
     },
     onError: (error) => {
@@ -618,6 +623,12 @@ function InboundOrderForm({ order, products }: { order: InboundOrder | null; pro
                         <Trash2 size={16} aria-hidden />
                       </button>
                     </div>
+                    {capacity.state === 'done' && line.product && (
+                      <LineRecommendation
+                        placements={linePlacements(capacity.result.placements, line)}
+                        requested={parseQuantity(line.quantity) || 0}
+                      />
+                    )}
                   </div>
                 );
               })}
@@ -640,6 +651,7 @@ function InboundOrderForm({ order, products }: { order: InboundOrder | null; pro
             </div>
             <p className={styles.footnote}>
               Об'єм і вага позиції рахуються автоматично з габаритів у довіднику товарів.
+              {!readOnly && " Рекомендовані полиці з'являться після перевірки вміщуваності."}
             </p>
           </section>
         </div>
@@ -737,6 +749,7 @@ function CapacityPanel({ capacity, required }: { capacity: Capacity; required: n
           <p className={styles.noticeTitle}>Вміщується повністю</p>
           <p>Після приймання вільно {percent(free_m3 - required_m3)}% місткості складу.</p>
           <p className={styles.noticeNote}>Зараз вільно {percent(free_m3)}% місткості.</p>
+          <PlanByShelf placements={capacity.result.placements} />
         </div>
       </div>
     );
@@ -779,6 +792,66 @@ function CapacityPanel({ capacity, required }: { capacity: Capacity; required: n
           перед проведенням накладної.
         </p>
       </div>
+    </>
+  );
+}
+
+/** Частини позиції з пробного плану (рядок = товар + пакування, дублі заборонені). */
+function linePlacements(placements: ShelfPlacement[] | undefined, line: Line): ShelfPlacement[] {
+  if (!line.product || !placements) return [];
+  return placements.filter(
+    (p) => p.product_id === line.product?.product_id && p.package_type === line.packageType,
+  );
+}
+
+const shelfLabel = (p: ShelfPlacement) => `${p.rack_code} · ${p.shelf_code}`;
+
+/** Рекомендовані полиці під позицією накладної. */
+function LineRecommendation({ placements, requested }: { placements: ShelfPlacement[]; requested: number }) {
+  const placed = placements.reduce((sum, p) => sum + Number(p.quantity), 0);
+  const missing = requested - placed;
+  return (
+    <div className={styles.recommendation} role="note" aria-label="Рекомендовані полиці">
+      <MapPin size={13} aria-hidden />
+      {placements.length > 0 ? (
+        <>
+          <span>Рекомендовано:</span>
+          {placements.map((p) => (
+            <span key={p.shelf_id} className={styles.shelfChip} title={`Стелаж ${p.rack_code}, полиця ${p.shelf_code}`}>
+              {shelfLabel(p)} - {quantityFormat.format(Number(p.quantity))}
+            </span>
+          ))}
+        </>
+      ) : (
+        <span className={styles.recommendationMissing}>Немає полиці, на яку вміститься ця позиція</span>
+      )}
+      {placements.length > 0 && missing > 0.005 && (
+        <span className={styles.recommendationMissing}>не вміститься: {quantityFormat.format(missing)}</span>
+      )}
+    </div>
+  );
+}
+
+/** Зведення пробного плану: скільки товару ляже на кожну полицю. */
+function PlanByShelf({ placements }: { placements: ShelfPlacement[] | undefined }) {
+  if (!placements?.length) return null;
+  const byShelf = new Map<number, { label: string; quantity: number }>();
+  for (const p of placements) {
+    const entry = byShelf.get(p.shelf_id) ?? { label: shelfLabel(p), quantity: 0 };
+    entry.quantity += Number(p.quantity);
+    byShelf.set(p.shelf_id, entry);
+  }
+  return (
+    <>
+      <p className={styles.noticeNote}>Рекомендоване розміщення:</p>
+      <ul className={styles.planList}>
+        {[...byShelf.values()].map((entry) => (
+          <li key={entry.label}>
+            <span className={styles.planShelf}>{entry.label}</span>
+            <span>{quantityFormat.format(entry.quantity)} од.</span>
+          </li>
+        ))}
+      </ul>
     </>
   );
 }

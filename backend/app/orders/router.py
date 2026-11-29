@@ -32,6 +32,7 @@ from app.orders.schemas import (
     OutboundOrderUpdate,
     OutboundOrderItemResponse,
     PostOrderResult,
+    ShelfPlacementItem,
     StockLevelResponse,
 )
 from app.products.models import Product
@@ -76,6 +77,19 @@ def _scoped_warehouse(current_user: dict, warehouse_id: int | None) -> int | Non
         # Та сама відповідь, що й у _check_warehouse_access
         _check_warehouse_access(current_user, warehouse_id if warehouse_id is not None else -1)
     return own
+
+def _placements_response(placements: list[stock_service.ShelfPlacement]) -> list[ShelfPlacementItem]:
+    return [
+        ShelfPlacementItem(
+            product_id=p.product_id,
+            package_type=p.package_type,
+            shelf_id=p.shelf_id,
+            shelf_code=p.shelf_code,
+            rack_code=p.rack_code,
+            quantity=str(p.quantity),
+        )
+        for p in placements
+    ]
 
 def _ensure_editable(order: InboundOrder | OutboundOrder) -> None:
     """Проведена накладна вже змінила залишки: правка зробила б їх неузгодженими,
@@ -330,9 +344,10 @@ async def post_inbound_order(
         )
     _check_warehouse_access(current_user, order.warehouse_id)
 
+    placed: list[stock_service.ShelfPlacement] = []
     try:
         posted = await posting.post_inbound_order(
-            session, order, current_user.get("id", 1)
+            session, order, current_user.get("id", 1), placements=placed
         )
     except posting.OrderCannotBePostedError as e:
         raise HTTPException(
@@ -355,6 +370,7 @@ async def post_inbound_order(
         items_count=len(posted.items),
         total_quantity=str(total),
         processed_quantity=str(total),
+        placements=_placements_response(placed),
     )
 
 @router.post(
@@ -421,8 +437,10 @@ async def check_inbound_capacity(
         ) * quantity
         required_weight += Decimal(str(product.weight)) * quantity
 
+    # Пробне розміщення тим самим алгоритмом, що й проведення, потім відкат
+    plan: list[stock_service.ShelfPlacement] = []
     shortages = await stock_service.place_incoming(
-        session, warehouse_id, parsed, order_id=None
+        session, warehouse_id, parsed, order_id=None, placements=plan
     )
     await session.rollback()
 
@@ -445,6 +463,7 @@ async def check_inbound_capacity(
             }
             for s in shortages
         ],
+        placements=_placements_response(plan),
     )
 
 @outbound_router.get(
