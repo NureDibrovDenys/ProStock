@@ -193,26 +193,6 @@ class WarehouseTaskQueueResponse(BaseModel):
     offset: int
 
 
-class WarehouseTaskResponse(BaseModel):
-    task_id: int
-    warehouse_id: int
-    inbound_order_id: int
-    invoice_number: str
-    task_type: TaskType
-    task_status: TaskStatus
-    priority: int
-    assignees: list[WarehouseTaskAssigneeResponse]
-    created_by_user_id: int
-    notes: str | None
-    created_at: datetime
-    started_at: datetime | None
-    completed_at: datetime | None
-    completed_by_user_id: int | None = None
-    steps: list[WarehouseTaskStepResponse]
-    
-    model_config = ConfigDict(from_attributes=True)
-
-
 class TaskQueueResponse(BaseModel):
     """Сторінка черги завдань комірника."""
 

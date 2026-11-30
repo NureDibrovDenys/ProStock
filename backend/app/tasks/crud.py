@@ -3,13 +3,11 @@ from __future__ import annotations
 import logging
 from collections import defaultdict
 from collections.abc import Sequence
-from datetime import datetime, timezone
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal
 from logging import Logger
 
-from sqlalchemy import func, or_, select
 from sqlalchemy import Select, and_, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -17,7 +15,6 @@ from sqlalchemy.orm import joinedload, selectinload
 from sqlalchemy.orm.interfaces import LoaderOption
 
 from app.core.enums import (
-    ShelfStatus,
     OrderStatus,
     RoleName,
     ShelfStatus,
@@ -28,8 +25,7 @@ from app.core.enums import (
 from app.orders.crud import InboundOrderNotFoundError
 from app.orders.models import InboundOrder, InboundOrderItem
 from app.stock.models import StockItem
-from app.tasks.models import WarehouseTask, WarehouseTaskAssignee, WarehouseTaskStep
-from app.tasks.schemas import PutawayTaskCreate, WarehouseTaskCompleteRequest
+from app.tasks.schemas import WarehouseTaskCompleteRequest
 from app.tasks import priority as priority_service
 from app.tasks.models import (
     WarehouseTask,
@@ -807,18 +803,18 @@ async def _validate_assignees(
                 f"User with ID {user_id} is deactivated and cannot perform tasks"
             )
 
-    user_role = getattr(assignee.role, "name", assignee.role)
-    is_not_storekeeper: bool = user_role != RoleName.WORKER.value
-    if is_not_storekeeper:
-        raise InvalidAssigneeError(
-            "Put-away tasks can only be assigned to a user with the storekeeper role"
-        )
-
-    is_different_warehouse = assignee.warehouse_id != warehouse_id
-    if is_different_warehouse:
-        raise InvalidAssigneeError(
-            "The selected storekeeper is assigned to a different warehouse"
-        )
+        user_role = getattr(assignee.role, "name", assignee.role)
+        is_not_storekeeper: bool = user_role != RoleName.WORKER.value
+        if is_not_storekeeper:
+            raise InvalidAssigneeError(
+                "Put-away tasks can only be assigned to a user with the storekeeper role"
+            )
+        
+        is_different_warehouse = assignee.warehouse_id != warehouse_id
+        if is_different_warehouse:
+            raise InvalidAssigneeError(
+                "The selected storekeeper is assigned to a different warehouse"
+            )
 
 
 async def _resolve_target_shelves(
@@ -1065,10 +1061,6 @@ async def create_putaway_task_from_inbound_order(
 
 
 # ── Черга комірника та виконання кроків ─────────────────────────────────────
-
-
-class TaskNotFoundError(Exception):
-    pass
 
 
 class StepNotFoundError(Exception):

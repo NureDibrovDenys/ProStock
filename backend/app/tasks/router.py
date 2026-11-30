@@ -2,7 +2,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import get_async_session
-from app.core.enums import RoleName
+from app.core.enums import RoleName, TaskStatus, TaskType
 from app.orders import crud as orders_crud
 from app.orders.models import InboundOrder
 from app.routers.map import _check_warehouse_access
