@@ -1,21 +1,32 @@
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:mobile_scanner/mobile_scanner.dart';
 
 import '../../core/api_exception.dart';
 import '../../core/theme.dart';
+import 'qr_frame.dart';
 import 'task_models.dart';
 import 'tasks_repository.dart';
 
-/// Вкладка «Сканер»: камера-візуалізація з рамкою, станами
+/// Вкладка «Сканер»: камера з рамкою, станами
 /// «збігається / не збігається» і нижньою панеллю дій.
 ///
 /// Фази: сканування QR полиці поточного кроку, потім QR LPN-контейнера.
-/// Без камери (десктоп) працюють демо-кнопки та ручне введення.
+/// На платформах без камери (десктоп) працюють демо-кнопки та ручне введення.
 class ScannerScreen extends StatefulWidget {
-  const ScannerScreen({super.key, required this.repository, this.onExit});
+  const ScannerScreen({
+    super.key,
+    required this.repository,
+    this.onExit,
+    this.isActive = true,
+  });
 
   final TasksApi repository;
   final VoidCallback? onExit;
+  final bool isActive;
 
   @override
   State<ScannerScreen> createState() => _ScannerScreenState();
@@ -31,6 +42,11 @@ const _frameSuccess = Color(0xFF57A773);
 const _frameError = Color(0xFFB04A4A);
 
 class _ScannerScreenState extends State<ScannerScreen> {
+  static bool get _cameraSupported =>
+      !kIsWeb && (Platform.isAndroid || Platform.isIOS);
+
+  MobileScannerController? _camera;
+
   WarehouseTask? _task;
   List<LpnContainer> _lpns = const [];
   bool _loading = true;
@@ -48,7 +64,43 @@ class _ScannerScreenState extends State<ScannerScreen> {
   @override
   void initState() {
     super.initState();
+    if (_cameraSupported) {
+      _camera = MobileScannerController(
+        formats: const [BarcodeFormat.qrCode],
+        facing: CameraFacing.back,
+      );
+      if (widget.isActive) _camera!.start();
+    }
     _load();
+  }
+
+  @override
+  void didUpdateWidget(ScannerScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final camera = _camera;
+    if (camera == null) return;
+    if (widget.isActive && !oldWidget.isActive) {
+      camera.start();
+    } else if (!widget.isActive && oldWidget.isActive) {
+      camera.stop();
+    }
+  }
+
+  @override
+  void dispose() {
+    _camera?.dispose();
+    super.dispose();
+  }
+
+  void _onDetect(BarcodeCapture capture) {
+    if (_state != _ScanState.idle || _busy || _stepDone) return;
+    for (final barcode in capture.barcodes) {
+      final value = barcode.rawValue;
+      if (value != null && value.isNotEmpty) {
+        _scan(value);
+        break;
+      }
+    }
   }
 
   WarehouseTaskStep? get _step => _task?.currentStep;
@@ -285,11 +337,37 @@ class _ScannerScreenState extends State<ScannerScreen> {
                     ? _LoadError(message: _loadError!, onRetry: _load)
                     : _task == null || _step == null
                         ? _NoActiveTask(onExit: widget.onExit)
-                        : _buildViewfinder(),
+                        : _buildScannerArea(),
           ),
         ),
         if (!_loading && _loadError == null && _task != null && _step != null)
           _buildSheet(),
+      ],
+    );
+  }
+
+  Widget _buildScannerArea() {
+    final camera = _camera;
+    if (camera == null) return _buildViewfinder();
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        MobileScanner(
+          controller: camera,
+          onDetect: _onDetect,
+          errorBuilder: (context, error) => Center(
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: Text(
+                'Камера недоступна: ${error.errorCode.name}. '
+                'Скористайтеся демо-кнопками або ручним введенням.',
+                textAlign: TextAlign.center,
+                style: const TextStyle(color: _frameIdle),
+              ),
+            ),
+          ),
+        ),
+        _buildViewfinder(),
       ],
     );
   }
@@ -348,7 +426,10 @@ class _ScannerScreenState extends State<ScannerScreen> {
                 ),
                 _RoundButton(
                   icon: _flash ? Icons.flash_on : Icons.flash_off,
-                  onTap: () => setState(() => _flash = !_flash),
+                  onTap: () {
+                    setState(() => _flash = !_flash);
+                    _camera?.toggleTorch();
+                  },
                 ),
               ],
             ),
@@ -360,7 +441,7 @@ class _ScannerScreenState extends State<ScannerScreen> {
               width: 240,
               height: 240,
               child: CustomPaint(
-                painter: _FramePainter(color: frameColor),
+                painter: QrFramePainter(color: frameColor),
                 child: _state == _ScanState.idle
                     ? Center(
                         child: Container(
@@ -598,56 +679,6 @@ class _ScannerScreenState extends State<ScannerScreen> {
       ),
     ];
   }
-}
-
-class _FramePainter extends CustomPainter {
-  _FramePainter({required this.color});
-
-  final Color color;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final paint = Paint()
-      ..color = color
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 4
-      ..strokeCap = StrokeCap.round;
-    const len = 28.0;
-    final w = size.width;
-    final h = size.height;
-
-    canvas.drawPath(
-      Path()
-        ..moveTo(0, len)
-        ..lineTo(0, 0)
-        ..lineTo(len, 0),
-      paint,
-    );
-    canvas.drawPath(
-      Path()
-        ..moveTo(w - len, 0)
-        ..lineTo(w, 0)
-        ..lineTo(w, len),
-      paint,
-    );
-    canvas.drawPath(
-      Path()
-        ..moveTo(0, h - len)
-        ..lineTo(0, h)
-        ..lineTo(len, h),
-      paint,
-    );
-    canvas.drawPath(
-      Path()
-        ..moveTo(w - len, h)
-        ..lineTo(w, h)
-        ..lineTo(w, h - len),
-      paint,
-    );
-  }
-
-  @override
-  bool shouldRepaint(_FramePainter oldDelegate) => oldDelegate.color != color;
 }
 
 class _RoundButton extends StatelessWidget {

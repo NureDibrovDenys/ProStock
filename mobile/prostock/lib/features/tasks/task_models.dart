@@ -57,8 +57,10 @@ class WarehouseTaskStep {
     required this.targetShelfId,
     required this.status,
     required this.order,
+    this.packageType = '',
     this.targetShelfCode,
     this.targetShelfQr,
+    this.targetRackCode,
   });
 
   factory WarehouseTaskStep.fromJson(Map<String, dynamic> json) {
@@ -71,8 +73,10 @@ class WarehouseTaskStep {
       targetShelfId: json['target_shelf_id'] as int?,
       status: parseStepStatus(json['step_status'] as String? ?? 'pending'),
       order: json['step_order'] as int? ?? 0,
+      packageType: json['package_type'] as String? ?? '',
       targetShelfCode: json['target_shelf_code'] as String?,
       targetShelfQr: json['target_shelf_qr'] as String?,
+      targetRackCode: json['target_rack_code'] as String?,
     );
   }
 
@@ -82,8 +86,10 @@ class WarehouseTaskStep {
   final String plannedQuantity;
   final String actualQuantity;
   final int? targetShelfId;
+  final String packageType;
   final String? targetShelfCode;
   final String? targetShelfQr;
+  final String? targetRackCode;
   final TaskStepStatus status;
 
   /// Порядок виконання, який порахував бекенд (ABC + відстань до входу).
@@ -103,6 +109,9 @@ class WarehouseTask {
     this.type = TaskType.putaway,
     this.createdAt,
     this.inboundOrderId = 0,
+    this.warehouseId = 0,
+    this.startedAt,
+    this.completedAt,
   });
 
   factory WarehouseTask.fromJson(Map<String, dynamic> json) {
@@ -120,6 +129,9 @@ class WarehouseTask {
       type: parseTaskType(json['task_type'] as String? ?? 'putaway'),
       createdAt: DateTime.tryParse(json['created_at'] as String? ?? ''),
       inboundOrderId: json['inbound_order_id'] as int? ?? 0,
+      warehouseId: json['warehouse_id'] as int? ?? 0,
+      startedAt: DateTime.tryParse(json['started_at'] as String? ?? ''),
+      completedAt: DateTime.tryParse(json['completed_at'] as String? ?? ''),
     );
   }
 
@@ -128,7 +140,10 @@ class WarehouseTask {
   final TaskStatus status;
   final TaskType type;
   final DateTime? createdAt;
+  final DateTime? startedAt;
+  final DateTime? completedAt;
   final int inboundOrderId;
+  final int warehouseId;
   final int priority;
   final List<WarehouseTaskStep> steps;
 
@@ -215,4 +230,30 @@ class LpnContainer {
   final int? shelfId;
   final String shelfCode;
   final String rackCode;
+}
+
+/// Полиця стелажа з заповненістю (для списку біля цілі).
+class ShelfInfo {
+  const ShelfInfo({
+    required this.id,
+    required this.code,
+    required this.isOccupied,
+    required this.fillPercent,
+  });
+
+  factory ShelfInfo.fromJson(Map<String, dynamic> json) {
+    final volume = (json['volume_fill_percent'] as num?)?.toDouble() ?? 0;
+    final weight = (json['weight_fill_percent'] as num?)?.toDouble() ?? 0;
+    return ShelfInfo(
+      id: json['shelf_id'] as int,
+      code: json['shelf_code'] as String? ?? '',
+      isOccupied: json['is_occupied'] as bool? ?? false,
+      fillPercent: volume > weight ? volume : weight,
+    );
+  }
+
+  final int id;
+  final String code;
+  final bool isOccupied;
+  final double fillPercent;
 }

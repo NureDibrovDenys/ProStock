@@ -47,7 +47,11 @@ class _HomeScreenState extends State<HomeScreen> {
             repository: _repository,
             user: widget.auth.user,
           ),
-          ScannerScreen(repository: _repository, onExit: _exitScanner),
+          ScannerScreen(
+            repository: _repository,
+            onExit: _exitScanner,
+            isActive: _index == 1,
+          ),
           ProfileScreen(auth: widget.auth),
         ],
       ),

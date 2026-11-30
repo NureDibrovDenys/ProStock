@@ -1,13 +1,16 @@
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../../core/api_exception.dart';
 import '../../core/theme.dart';
+import 'qr_scan_screen.dart';
 import 'task_models.dart';
-import 'task_queue_screen.dart';
 import 'tasks_repository.dart';
 
-/// Деталі завдання: кроки в порядку пріоритету, поточний крок, сканування
-/// QR і підтвердження кроку.
+/// Деталі завдання: поточний крок, список полиць стелажа, сканування QR,
+/// підтвердження кроку та звіт про проблему — за макетом.
 class TaskDetailScreen extends StatefulWidget {
   const TaskDetailScreen({
     super.key,
@@ -27,9 +30,13 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
   String? _error;
   bool _busy = false;
 
-  /// Результат останнього сканування для поточного кроку.
   ScanResult? _scan;
   String? _scanError;
+  int _mismatches = 0;
+  String? _problem;
+
+  List<LpnContainer> _lpns = const [];
+  List<ShelfInfo> _shelves = const [];
 
   @override
   void initState() {
@@ -38,9 +45,7 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
   }
 
   Future<void> _load() async {
-    setState(() {
-      _error = null;
-    });
+    setState(() => _error = null);
     try {
       final task = await widget.repository.task(widget.taskId);
       if (!mounted) return;
@@ -49,10 +54,47 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
         _scan = null;
         _scanError = null;
       });
+      _loadExtras(task);
     } on ApiException catch (e) {
       if (!mounted) return;
       setState(() => _error = e.message);
     }
+  }
+
+  Future<void> _loadExtras(WarehouseTask task) async {
+    final step = task.currentStep;
+    try {
+      final lpns = task.inboundOrderId > 0
+          ? await widget.repository.lpnContainers(task.inboundOrderId)
+          : const <LpnContainer>[];
+      final shelves =
+          step?.targetRackCode != null && task.warehouseId > 0
+              ? await widget.repository.rackShelves(
+                  task.warehouseId,
+                  step!.targetRackCode!,
+                )
+              : const <ShelfInfo>[];
+      if (!mounted) return;
+      setState(() {
+        _lpns = lpns;
+        _shelves = shelves;
+      });
+    } on ApiException {
+      if (!mounted) return;
+      setState(() {
+        _lpns = const [];
+        _shelves = const [];
+      });
+    }
+  }
+
+  LpnContainer? get _currentLpn {
+    final shelfId = _task?.currentStep?.targetShelfId;
+    if (shelfId == null) return null;
+    for (final lpn in _lpns) {
+      if (lpn.shelfId == shelfId) return lpn;
+    }
+    return null;
   }
 
   Future<void> _run(Future<WarehouseTask> Function() action) async {
@@ -77,8 +119,44 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
   }
 
   Future<void> _scanQr(WarehouseTaskStep step) async {
+    final String? qr;
+    if (!kIsWeb && (Platform.isAndroid || Platform.isIOS)) {
+      qr = await Navigator.of(context).push<String>(
+        MaterialPageRoute<String>(
+          fullscreenDialog: true,
+          builder: (_) => const QrScanScreen(title: 'Сканування полиці'),
+        ),
+      );
+    } else {
+      qr = await _manualQrDialog();
+    }
+
+    final value = qr?.trim() ?? '';
+    if (value.isEmpty || !mounted) return;
+
+    setState(() {
+      _busy = true;
+      _scan = null;
+      _scanError = null;
+    });
+    try {
+      final result = await widget.repository.scan(widget.taskId, step.id, value);
+      if (!mounted) return;
+      setState(() => _scan = result);
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _scanError = e.message;
+        _mismatches++;
+      });
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<String?> _manualQrDialog() async {
     final controller = TextEditingController();
-    final qr = await showDialog<String>(
+    return showDialog<String>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: const Text('Сканування полиці'),
@@ -112,24 +190,75 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
         ],
       ),
     );
+  }
 
-    final value = qr?.trim() ?? '';
-    if (value.isEmpty || !mounted) return;
-
-    setState(() {
-      _busy = true;
-      _scan = null;
-      _scanError = null;
-    });
-    try {
-      final result = await widget.repository.scan(widget.taskId, step.id, value);
-      if (!mounted) return;
-      setState(() => _scan = result);
-    } on ApiException catch (e) {
-      if (!mounted) return;
-      setState(() => _scanError = e.message);
-    } finally {
-      if (mounted) setState(() => _busy = false);
+  Future<void> _reportProblem() async {
+    final option = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: AppColors.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (sheetContext) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const SizedBox(height: 16),
+            const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 16),
+              child: Text(
+                'Що сталося?',
+                style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+              ),
+            ),
+            const SizedBox(height: 8),
+            for (final label in const [
+              'Полиця зайнята',
+              'Товар пошкоджено',
+              'QR-код не читається',
+              'Інша проблема',
+            ])
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+                child: OutlinedButton(
+                  onPressed: () => Navigator.of(sheetContext).pop(label),
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: const Size.fromHeight(48),
+                    side: const BorderSide(color: AppColors.border),
+                    foregroundColor: AppColors.text,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                  ),
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text(label),
+                  ),
+                ),
+              ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+              child: OutlinedButton.icon(
+                onPressed: () => Navigator.of(sheetContext).pop(),
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size.fromHeight(48),
+                  side: const BorderSide(color: AppColors.border),
+                  foregroundColor: AppColors.muted,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                ),
+                icon: const Icon(Icons.close, size: 18),
+                label: const Text('Скасувати'),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (option != null && mounted) {
+      setState(() => _problem = option);
     }
   }
 
@@ -137,248 +266,645 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
   Widget build(BuildContext context) {
     final task = _task;
 
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(task == null ? 'Завдання' : 'Накладна ${task.invoiceNumber}'),
-        backgroundColor: AppColors.primary,
-        foregroundColor: AppColors.onPrimary,
-        actions: [
-          IconButton(
-            tooltip: 'Оновити',
-            icon: const Icon(Icons.refresh),
-            onPressed: _load,
-          ),
-        ],
-      ),
-      body: _buildBody(task),
-    );
-  }
-
-  Widget _buildBody(WarehouseTask? task) {
     if (task == null) {
-      if (_error != null) {
-        return Center(
-          child: Padding(
-            padding: const EdgeInsets.all(24),
-            child: Text(
-              _error!,
-              textAlign: TextAlign.center,
-              style: const TextStyle(color: AppColors.danger),
-            ),
-          ),
-        );
-      }
-      return const Center(child: CircularProgressIndicator());
+      return Scaffold(
+        appBar: AppBar(
+          title: const Text('Завдання'),
+          backgroundColor: AppColors.primary,
+          foregroundColor: AppColors.onPrimary,
+        ),
+        body: _error != null
+            ? Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Text(
+                    _error!,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(color: AppColors.danger),
+                  ),
+                ),
+              )
+            : const Center(child: CircularProgressIndicator()),
+      );
     }
 
+    if (task.status == TaskStatus.completed) {
+      return _CompletedView(
+        task: task,
+        mismatches: _mismatches,
+        onDone: () => Navigator.of(context).pop(),
+      );
+    }
+
+    final steps = task.steps;
     final current = task.currentStep;
+    final stepNumber = current == null
+        ? steps.length
+        : steps.indexOf(current) + 1;
 
-    return ListView(
-      padding: const EdgeInsets.all(16),
-      children: [
-        Row(
-          children: [
-            TaskStatusChip(status: task.status),
-            const Spacer(),
-            Text(
-              '${task.completedSteps} / ${task.steps.length} кроків',
-              style: const TextStyle(color: AppColors.muted),
-            ),
-          ],
-        ),
-        const SizedBox(height: 8),
-        ClipRRect(
-          borderRadius: BorderRadius.circular(4),
-          child: LinearProgressIndicator(
-            value: task.progress,
-            minHeight: 8,
-            backgroundColor: AppColors.border,
-          ),
-        ),
-        if (_error != null) ...[
-          const SizedBox(height: 12),
-          _Banner(text: _error!, tone: _BannerTone.error),
-        ],
-        const SizedBox(height: 16),
-        if (task.status != TaskStatus.inProgress &&
-            task.status != TaskStatus.completed &&
-            task.status != TaskStatus.canceled)
-          FilledButton.icon(
-            onPressed: _busy
-                ? null
-                : () => _run(() => widget.repository.start(task.id)),
-            icon: const Icon(Icons.play_arrow),
-            label: const Text('Взяти в роботу'),
-          ),
-        const SizedBox(height: 16),
-        const Text(
-          'Кроки розміщення',
-          style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
-        ),
-        const SizedBox(height: 8),
-        for (final step in task.steps)
-          _StepTile(
-            step: step,
-            isCurrent: current?.id == step.id,
-          ),
-        if (current != null && task.status != TaskStatus.completed) ...[
-          const SizedBox(height: 20),
-          _CurrentStepPanel(
-            step: current,
-            busy: _busy,
-            scan: _scan,
-            scanError: _scanError,
-            onScan: () => _scanQr(current),
-            onComplete: _scan == null
-                ? null
-                : () => _run(
-                      () => widget.repository
-                          .completeStep(task.id, current.id),
-                    ),
-          ),
-        ],
-        if (task.status == TaskStatus.completed) ...[
-          const SizedBox(height: 20),
-          const _Banner(
-            text: 'Завдання виконано. Усі кроки розміщення підтверджені.',
-            tone: _BannerTone.success,
-          ),
-        ],
-      ],
-    );
-  }
-}
-
-class _StepTile extends StatelessWidget {
-  const _StepTile({required this.step, required this.isCurrent});
-
-  final WarehouseTaskStep step;
-  final bool isCurrent;
-
-  @override
-  Widget build(BuildContext context) {
-    final done = !step.isPending;
-    return Container(
-      margin: const EdgeInsets.only(bottom: 8),
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: isCurrent ? AppColors.surface : Colors.transparent,
-        border: Border.all(
-          color: isCurrent ? AppColors.primary : AppColors.border,
-        ),
-        borderRadius: BorderRadius.circular(10),
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
+    return Scaffold(
+      body: Column(
         children: [
-          Icon(
-            done ? Icons.check_circle : Icons.radio_button_unchecked,
-            color: done ? AppColors.primary : AppColors.muted,
+          _DetailHeader(
+            task: task,
+            stepNumber: stepNumber,
+            onBack: () => Navigator.of(context).pop(),
           ),
-          const SizedBox(width: 10),
           Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+            child: ListView(
+              padding: const EdgeInsets.all(16),
               children: [
-                Text(
-                  '${step.order + 1}. ${step.productName}',
-                  style: const TextStyle(fontWeight: FontWeight.w600),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  '${step.skuCode} · ${step.plannedQuantity} од.',
-                  style: const TextStyle(color: AppColors.muted, fontSize: 13),
-                ),
+                if (_error != null) ...[
+                  _Banner(text: _error!, tone: _BannerTone.error),
+                  const SizedBox(height: 12),
+                ],
+                if (task.status == TaskStatus.queued ||
+                    task.status == TaskStatus.assigned) ...[
+                  FilledButton.icon(
+                    onPressed: _busy
+                        ? null
+                        : () => _run(() => widget.repository.start(task.id)),
+                    icon: const Icon(Icons.play_arrow),
+                    label: const Text('Взяти в роботу'),
+                  ),
+                  const SizedBox(height: 16),
+                ],
+                if (current != null)
+                  _CurrentStepCard(
+                    step: current,
+                    lpn: _currentLpn,
+                    confirmed: _scan != null,
+                  ),
+                if (_shelves.isNotEmpty && current != null) ...[
+                  const SizedBox(height: 12),
+                  _ShelfListCard(
+                    shelves: _shelves,
+                    targetShelfId: current.targetShelfId,
+                    confirmed: _scan != null,
+                  ),
+                ],
+                if (_scan != null) ...[
+                  const SizedBox(height: 12),
+                  const Text(
+                    'Підтвердження скануванням',
+                    style: TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                  const SizedBox(height: 6),
+                  _Banner(
+                    text:
+                        'Полиця ${_scan!.rackCode} · ${_scan!.shelfCode} підтверджена',
+                    tone: _BannerTone.success,
+                  ),
+                ],
+                if (_scanError != null) ...[
+                  const SizedBox(height: 12),
+                  _Banner(text: _scanError!, tone: _BannerTone.error),
+                ],
+                if (_problem != null) ...[
+                  const SizedBox(height: 12),
+                  _Banner(
+                    text: 'Проблема: $_problem. Повідомте менеджера складу.',
+                    tone: _BannerTone.warning,
+                  ),
+                ],
+                const SizedBox(height: 16),
+                if (current != null) ...[
+                  FilledButton.icon(
+                    onPressed: _busy ? null : () => _scanQr(current),
+                    icon: const Icon(Icons.photo_camera),
+                    label: const Text('Сканувати QR'),
+                  ),
+                  const SizedBox(height: 8),
+                  FilledButton.icon(
+                    onPressed: _busy || _scan == null
+                        ? null
+                        : () => _run(
+                              () => widget.repository
+                                  .completeStep(task.id, current.id),
+                            ),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: AppColors.success,
+                      disabledBackgroundColor: AppColors.border,
+                      disabledForegroundColor: AppColors.muted,
+                    ),
+                    icon: const Icon(Icons.check),
+                    label: const Text('Підтвердити крок'),
+                  ),
+                  const SizedBox(height: 8),
+                  OutlinedButton.icon(
+                    onPressed: _reportProblem,
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: AppColors.danger,
+                      side: const BorderSide(color: AppColors.danger),
+                      minimumSize: const Size.fromHeight(52),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                    ),
+                    icon: const Icon(Icons.warning_amber),
+                    label: const Text('Проблема з кроком'),
+                  ),
+                ],
               ],
             ),
           ),
-          if (isCurrent)
-            const Text(
-              'поточний',
-              style: TextStyle(color: AppColors.primary, fontSize: 12),
-            ),
         ],
       ),
     );
   }
 }
 
-class _CurrentStepPanel extends StatelessWidget {
-  const _CurrentStepPanel({
-    required this.step,
-    required this.busy,
-    required this.scan,
-    required this.scanError,
-    required this.onScan,
-    required this.onComplete,
+/// Оливкова шапка з назвою, номером кроку і сегментним прогресом.
+class _DetailHeader extends StatelessWidget {
+  const _DetailHeader({
+    required this.task,
+    required this.stepNumber,
+    required this.onBack,
   });
 
-  final WarehouseTaskStep step;
-  final bool busy;
-  final ScanResult? scan;
-  final String? scanError;
-  final VoidCallback onScan;
-  final VoidCallback? onComplete;
+  final WarehouseTask task;
+  final int stepNumber;
+  final VoidCallback onBack;
 
   @override
   Widget build(BuildContext context) {
+    final steps = task.steps;
+    final current = task.currentStep;
+
     return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: AppColors.surface,
-        border: Border.all(color: AppColors.primary),
-        borderRadius: BorderRadius.circular(12),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Text(
-            'Поточний крок',
-            style: TextStyle(fontWeight: FontWeight.w700),
-          ),
-          const SizedBox(height: 4),
-          Text('${step.productName} · ${step.plannedQuantity} од.'),
-          const SizedBox(height: 12),
-          if (scan == null && scanError == null) ...[
-            const Text(
-              'Скануйте QR полиці, на яку розміщуєте товар.',
-              style: TextStyle(color: AppColors.muted),
-            ),
-            const SizedBox(height: 8),
-          ],
-          if (scan != null)
-            _Banner(
-              text: 'Полиця ${scan!.rackCode} · ${scan!.shelfCode} підтверджена',
-              tone: _BannerTone.success,
-            ),
-          if (scanError != null) _Banner(text: scanError!, tone: _BannerTone.error),
-          const SizedBox(height: 12),
-          Row(
+      width: double.infinity,
+      color: AppColors.primary,
+      child: SafeArea(
+        bottom: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(8, 8, 16, 16),
+          child: Column(
             children: [
-              Expanded(
-                child: OutlinedButton.icon(
-                  onPressed: busy ? null : onScan,
-                  icon: const Icon(Icons.qr_code_scanner),
-                  label: const Text('Сканувати QR'),
-                ),
+              Row(
+                children: [
+                  IconButton(
+                    onPressed: onBack,
+                    icon: const Icon(Icons.arrow_back),
+                    color: AppColors.onPrimary,
+                  ),
+                  Expanded(
+                    child: Text(
+                      'Завдання #${task.id}',
+                      style: const TextStyle(
+                        color: AppColors.onPrimary,
+                        fontSize: 18,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: AppColors.onPrimary.withValues(alpha: 0.2),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Text(
+                      'Крок $stepNumber з ${steps.length}',
+                      style: const TextStyle(
+                        color: AppColors.onPrimary,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ],
               ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: FilledButton.icon(
-                  onPressed: busy ? null : onComplete,
-                  icon: const Icon(Icons.check),
-                  label: const Text('Підтвердити крок'),
+              const SizedBox(height: 10),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                child: Row(
+                  children: [
+                    for (var i = 0; i < steps.length; i++) ...[
+                      Expanded(
+                        child: Container(
+                          height: 5,
+                          decoration: BoxDecoration(
+                            color: !steps[i].isPending
+                                ? AppColors.onPrimary
+                                : steps[i].id == current?.id
+                                    ? AppColors.warningChip
+                                    : AppColors.onPrimary
+                                        .withValues(alpha: 0.3),
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                        ),
+                      ),
+                      if (i < steps.length - 1) const SizedBox(width: 4),
+                    ],
+                  ],
                 ),
               ),
             ],
           ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Картка поточного кроку: звідки/куди, товар і кількість.
+class _CurrentStepCard extends StatelessWidget {
+  const _CurrentStepCard({
+    required this.step,
+    required this.lpn,
+    required this.confirmed,
+  });
+
+  final WarehouseTaskStep step;
+  final LpnContainer? lpn;
+  final bool confirmed;
+
+  @override
+  Widget build(BuildContext context) {
+    final shelfCode = step.targetShelfCode ?? '—';
+    final title = lpn != null
+        ? 'Перенесіть контейнер ${lpn!.qr} на полицю $shelfCode'
+        : 'Розмістіть ${step.productName} на полицю $shelfCode';
+
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: AppColors.surface,
+        border: Border.all(color: AppColors.border),
+        borderRadius: BorderRadius.circular(16),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Row(
+            children: [
+              Icon(Icons.touch_app_outlined, size: 14, color: AppColors.muted),
+              SizedBox(width: 6),
+              Text(
+                'ПОТОЧНИЙ КРОК',
+                style: TextStyle(
+                  color: AppColors.muted,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  letterSpacing: 1,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Text(
+            title,
+            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: _PlaceBox(
+                  label: 'ЗВІДКИ',
+                  value: 'Зона приймання',
+                  color: AppColors.background,
+                  textColor: AppColors.text,
+                ),
+              ),
+              const Padding(
+                padding: EdgeInsets.symmetric(horizontal: 8),
+                child: Icon(Icons.arrow_forward, size: 18, color: AppColors.muted),
+              ),
+              Expanded(
+                child: _PlaceBox(
+                  label: 'КУДИ',
+                  value: '${step.targetRackCode ?? '—'} · $shelfCode',
+                  color: AppColors.warningChip.withValues(alpha: 0.25),
+                  textColor: AppColors.warningChipText,
+                  borderColor: AppColors.warning,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Text(
+            '${step.productName} · ${step.skuCode}',
+            style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            '${step.plannedQuantity} од.${step.packageType.isNotEmpty ? ' · ${step.packageType}' : ''}',
+            style: const TextStyle(color: AppColors.muted, fontSize: 12),
+          ),
+          if (confirmed) ...[
+            const SizedBox(height: 8),
+            const Row(
+              children: [
+                Icon(Icons.check_circle, size: 16, color: AppColors.success),
+                SizedBox(width: 6),
+                Text(
+                  'Полицю підтверджено скануванням',
+                  style: TextStyle(color: AppColors.success, fontSize: 12),
+                ),
+              ],
+            ),
+          ],
         ],
       ),
     );
   }
 }
 
-enum _BannerTone { success, error }
+class _PlaceBox extends StatelessWidget {
+  const _PlaceBox({
+    required this.label,
+    required this.value,
+    required this.color,
+    required this.textColor,
+    this.borderColor,
+  });
+
+  final String label;
+  final String value;
+  final Color color;
+  final Color textColor;
+  final Color? borderColor;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      decoration: BoxDecoration(
+        color: color,
+        borderRadius: BorderRadius.circular(8),
+        border: borderColor != null ? Border.all(color: borderColor!) : null,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            label,
+            style: TextStyle(
+              color: textColor.withValues(alpha: 0.7),
+              fontSize: 10,
+              fontWeight: FontWeight.w600,
+              letterSpacing: 1,
+            ),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            value,
+            style: TextStyle(
+              color: textColor,
+              fontSize: 13,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Список полиць стелажа з заповненістю; ціль виділена.
+class _ShelfListCard extends StatelessWidget {
+  const _ShelfListCard({
+    required this.shelves,
+    required this.targetShelfId,
+    required this.confirmed,
+  });
+
+  final List<ShelfInfo> shelves;
+  final int? targetShelfId;
+  final bool confirmed;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(8),
+      decoration: BoxDecoration(
+        color: AppColors.surface,
+        border: Border.all(color: AppColors.border),
+        borderRadius: BorderRadius.circular(16),
+      ),
+      child: Column(
+        children: [
+          for (final shelf in shelves)
+            _ShelfRow(
+              shelf: shelf,
+              isTarget: shelf.id == targetShelfId,
+              confirmed: confirmed && shelf.id == targetShelfId,
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ShelfRow extends StatelessWidget {
+  const _ShelfRow({
+    required this.shelf,
+    required this.isTarget,
+    required this.confirmed,
+  });
+
+  final ShelfInfo shelf;
+  final bool isTarget;
+  final bool confirmed;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = confirmed
+        ? AppColors.success
+        : isTarget
+            ? AppColors.warning
+            : AppColors.border;
+    final icon = confirmed
+        ? Icons.check_circle_outline
+        : isTarget
+            ? Icons.location_on_outlined
+            : shelf.isOccupied
+                ? Icons.lock_outline
+                : Icons.add;
+    final iconColor = confirmed
+        ? AppColors.success
+        : isTarget
+            ? AppColors.warning
+            : shelf.isOccupied
+                ? AppColors.muted
+                : const Color(0xFF1D4ED8);
+    final status = confirmed
+        ? 'ціль · підтверджено'
+        : isTarget
+            ? 'ціль'
+            : shelf.isOccupied
+                ? 'зайнята'
+                : 'вільна';
+
+    return Container(
+      margin: const EdgeInsets.symmetric(vertical: 3),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+          color: color,
+          width: isTarget || confirmed ? 1.5 : 1,
+        ),
+      ),
+      child: Row(
+        children: [
+          Icon(icon, size: 16, color: iconColor),
+          const SizedBox(width: 8),
+          Text(
+            shelf.code,
+            style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+          ),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text(
+              status,
+              style: TextStyle(
+                color: confirmed ? AppColors.success : AppColors.muted,
+                fontSize: 11,
+              ),
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+          if (isTarget) ...[
+            SizedBox(
+              width: 48,
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(4),
+                child: LinearProgressIndicator(
+                  value: shelf.fillPercent / 100,
+                  minHeight: 5,
+                  color: confirmed ? AppColors.success : AppColors.primary,
+                  backgroundColor: AppColors.border,
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+          ],
+          Text(
+            '${shelf.fillPercent.round()}%',
+            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Екран завершеного завдання: статистика і повернення до черги.
+class _CompletedView extends StatelessWidget {
+  const _CompletedView({
+    required this.task,
+    required this.mismatches,
+    required this.onDone,
+  });
+
+  final WarehouseTask task;
+  final int mismatches;
+  final VoidCallback onDone;
+
+  String get _duration {
+    final started = task.startedAt;
+    final completed = task.completedAt;
+    if (started == null || completed == null) return '—';
+    final minutes = completed.difference(started).inMinutes;
+    return '$minutes хв';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            children: [
+              const Spacer(),
+              Container(
+                width: 96,
+                height: 96,
+                decoration: const BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: AppColors.success,
+                ),
+                child: const Icon(Icons.check, color: Colors.white, size: 48),
+              ),
+              const SizedBox(height: 20),
+              const Text(
+                'Завдання виконано',
+                style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                'Завдання #${task.id} · ${task.type.label} · ${task.invoiceNumber}',
+                textAlign: TextAlign.center,
+                style: const TextStyle(color: AppColors.muted),
+              ),
+              const SizedBox(height: 24),
+              Row(
+                children: [
+                  _StatCard(
+                    value: '${task.steps.length}/${task.steps.length}',
+                    label: 'кроків',
+                  ),
+                  const SizedBox(width: 8),
+                  _StatCard(value: _duration, label: 'час'),
+                  const SizedBox(width: 8),
+                  _StatCard(value: '$mismatches', label: 'розбіжностей'),
+                ],
+              ),
+              const Spacer(),
+              FilledButton.icon(
+                onPressed: onDone,
+                icon: const Icon(Icons.assignment_outlined),
+                label: const Text('До завдань'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _StatCard extends StatelessWidget {
+  const _StatCard({required this.value, required this.label});
+
+  final String value;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    return Expanded(
+      child: Container(
+        padding: const EdgeInsets.symmetric(vertical: 14),
+        decoration: BoxDecoration(
+          color: AppColors.surface,
+          border: Border.all(color: AppColors.border),
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: Column(
+          children: [
+            Text(
+              value,
+              style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+            ),
+            const SizedBox(height: 2),
+            Text(
+              label,
+              style: const TextStyle(color: AppColors.muted, fontSize: 12),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+enum _BannerTone { success, error, warning }
 
 class _Banner extends StatelessWidget {
   const _Banner({required this.text, required this.tone});
@@ -388,27 +914,37 @@ class _Banner extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final isError = tone == _BannerTone.error;
-    final color = isError ? AppColors.danger : AppColors.primary;
+    final color = switch (tone) {
+      _BannerTone.success => AppColors.success,
+      _BannerTone.error => AppColors.danger,
+      _BannerTone.warning => AppColors.warningChipText,
+    };
+    final background = switch (tone) {
+      _BannerTone.success => AppColors.successSoft,
+      _BannerTone.error => AppColors.danger.withValues(alpha: 0.06),
+      _BannerTone.warning => AppColors.warningChip.withValues(alpha: 0.25),
+    };
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.08),
+        color: background,
         border: Border.all(color: color.withValues(alpha: 0.4)),
         borderRadius: BorderRadius.circular(8),
       ),
       child: Row(
         children: [
           Icon(
-            isError ? Icons.error_outline : Icons.check_circle_outline,
+            switch (tone) {
+              _BannerTone.success => Icons.check_circle_outline,
+              _BannerTone.error => Icons.error_outline,
+              _BannerTone.warning => Icons.warning_amber,
+            },
             color: color,
             size: 18,
           ),
           const SizedBox(width: 8),
-          Expanded(
-            child: Text(text, style: TextStyle(color: color)),
-          ),
+          Expanded(child: Text(text, style: TextStyle(color: color))),
         ],
       ),
     );
