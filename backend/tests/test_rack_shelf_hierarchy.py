@@ -194,7 +194,8 @@ async def test_shelf_patch_rejects_null_for_required_fields(client: AsyncClient)
 async def test_rack_fill_is_weighted_by_shelf_volume(client: AsyncClient):
     """Полиці різного розміру: заповненість стелажа — частка об'єму, а не середнє відсотків."""
     token = await login(client, ADMIN)
-    small = dict(SHELF, code="A-1", width="1", length="0.5", height="0.1")  # 0,05 м³
+    # 0,05 м³ і габарити 0,5×0,5×0,2 — товар влазить у полицю рівно один раз
+    small = dict(SHELF, code="A-1", width="0.5", length="0.5", height="0.2")
     fixture = await _fixture(client, token, [{"code": "A", "shelves": [small, dict(SHELF, code="A-2")]}])
     await _stock_in(client, token, fixture, "1")  # 0,05 м³ — рівно заповнює малу полицю
 
@@ -224,7 +225,7 @@ async def test_rack_without_shelves_reports_zero_fill(client: AsyncClient):
 
     summary = (await client.get(f"{API}/warehouses/{fixture['warehouse_id']}/racks", headers=auth(token))).json()
     assert summary[0]["fill_percent"] == 0.0
-    # shelves_count тут - планова кількість із мапи (fallback, коли записів полиць немає), тож не перевіряємо
+    assert summary[0]["shelves_count"] == 0
 
 
 async def test_shrinking_loaded_shelf_marks_it_overloaded(client: AsyncClient):

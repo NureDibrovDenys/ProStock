@@ -141,7 +141,7 @@ class WarehouseTask(Base):
         back_populates="task",
         cascade="all, delete-orphan",
         passive_deletes=True,
-        order_by="WarehouseTaskStep.id",
+        order_by=lambda: (WarehouseTaskStep.step_order, WarehouseTaskStep.id),
     )
     
     __table_args__ = (
@@ -325,6 +325,13 @@ class WarehouseTaskStep(Base):
         ),
         nullable=False,
         default=TaskStepStatus.PENDING,
+    )
+    step_order: Mapped[int] = mapped_column(
+        "step_order",
+        Integer,
+        nullable=False,
+        default=0,
+        server_default="0",
     )
     
     task: Mapped["WarehouseTask"] = relationship(

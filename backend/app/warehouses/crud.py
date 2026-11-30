@@ -6,12 +6,12 @@ from __future__ import annotations
 from decimal import Decimal
 from wsgiref import validate
 
-from sqlalchemy import exists, select
+from sqlalchemy import exists, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 from app.core.enums import ShelfStatus, InactiveReason
-from app.warehouses.models import Rack, Shelf, Warehouse
+from app.warehouses.models import Rack, Shelf, Warehouse, shelf_code_order
 from app.warehouses.schemas import ShelfCreate, ShelfUpdate, WarehouseCreate, WarehouseUpdate
 
 
@@ -101,11 +101,8 @@ async def get_shelves_by_rack(
     rack_id:int,
     
 )-> list[Shelf]:
-    result = await session.scalars(
-        select(Shelf).where(Shelf.rack_id == rack_id).order_by(Shelf.code)
-        
-    )
-    return list(result.all())
+    result = await session.scalars(select(Shelf).where(Shelf.rack_id == rack_id))
+    return sorted(result.all(), key=shelf_code_order)
 
 
 async def get_shelf(session: AsyncSession, shelf_id: int) -> Shelf | None:
@@ -121,6 +118,23 @@ async def get_shelf_by_code(
     """Повертає полицю за кодом у межах стелажа або None."""
     return await session.scalar(
         select(Shelf).where(Shelf.rack_id == rack_id, Shelf.code == shelf_code)
+    )
+
+
+async def _sync_shelves_count(session: AsyncSession, rack_id: int) -> None:
+    """
+    Записує в стелаж фактичну кількість його полиць.
+    Інакше наступне збереження мапи «повернуло» б shelves_count і додало чи прибрало полиці.
+    """
+    await session.execute(
+        update(Rack)
+        .where(Rack.id == rack_id)
+        .values(
+            shelves_count=select(func.count(Shelf.id))
+            .where(Shelf.rack_id == rack_id)
+            .scalar_subquery()
+        )
+        .execution_options(synchronize_session=False)
     )
 
 
@@ -169,6 +183,8 @@ async def create_shelf(
     )
     session.add(shelf)
     try:
+        await session.flush()
+        await _sync_shelves_count(session, rack.id)
         await session.commit()
     except IntegrityError:
         await session.rollback()
@@ -216,5 +232,8 @@ async def delete_shelf(session: AsyncSession, shelf: Shelf) -> None:
         raise ValueError(
             "Неможливо видалити полицю з товаром - спершу відвантажте або перемістіть його"
         )
+    rack_id = shelf.rack_id
     await session.delete(shelf)
+    await session.flush()
+    await _sync_shelves_count(session, rack_id)
     await session.commit()

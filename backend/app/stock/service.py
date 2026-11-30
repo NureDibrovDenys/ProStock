@@ -71,6 +71,17 @@ class CapacityShortage:
             "reason": self.reason,
         }
 
+@dataclass(frozen=True)
+class ShelfPlacement:
+    """Скільки одиниць товару лягає на полицю: пробний план або фактичне розміщення."""
+
+    product_id: int
+    package_type: str
+    shelf_id: int
+    shelf_code: str
+    rack_code: str
+    quantity: Decimal
+
 class InsufficientStockError(StockError):
     
 
@@ -182,6 +193,62 @@ async def _used_capacity(
         used[shelf_id] = (current_volume + volume, current_weight + weight)
     return used
 
+def _fits_dimensions(product: Product, shelf: Shelf) -> bool:
+    return (
+        product.width <= shelf.width
+        and product.length <= shelf.length
+        and product.height <= shelf.height
+    )
+
+def _get_capacity_shortage_reason(
+    shelves: list[Shelf],
+    used: dict[int, tuple[Decimal, Decimal]],
+    unit_volume: Decimal,
+    unit_weight: Decimal,
+    remaining: Decimal,
+) -> str:
+    if not shelves:
+        return "на складі немає жодної активної полиці"
+
+    total_by_volume = ZERO
+    total_by_weight = ZERO
+
+    for shelf in shelves:
+        used_volume, used_weight = used.get(shelf.id, (ZERO, ZERO))
+
+        free_volume = max(
+            ZERO,
+            volume_m3(shelf.width, shelf.length, shelf.height) - used_volume,
+        )
+        free_weight = max(
+            ZERO,
+            Decimal(str(shelf.max_weight)) - used_weight,
+        )
+
+        if unit_volume > ZERO:
+            total_by_volume += (free_volume / unit_volume).quantize(
+                QUANTITY_STEP, rounding=ROUND_DOWN
+            )
+
+        if unit_weight > ZERO:
+            total_by_weight += (free_weight / unit_weight).quantize(
+                QUANTITY_STEP, rounding=ROUND_DOWN
+            )
+
+    volume_shortage = unit_volume > ZERO and total_by_volume < remaining
+    weight_shortage = unit_weight > ZERO and total_by_weight < remaining
+
+    if volume_shortage and weight_shortage:
+        return "недостатньо вільного об'єму та вантажопідйомності полиць"
+
+    if volume_shortage:
+        return "недостатньо вільного об'єму на полицях"
+
+    if weight_shortage:
+        return "недостатньо вантажопідйомності полиць"
+
+    return "недостатньо місця з одночасним урахуванням об'єму та ваги"
+
 async def place_incoming(
     session: AsyncSession,
     warehouse_id: int,
@@ -189,8 +256,10 @@ async def place_incoming(
     *,
     user_id: int | None = None,
     order_id: int | None = None,
+    placements: list[ShelfPlacement] | None = None,
 ) -> list[CapacityShortage]:
-    
+    """placements - якщо передано, сюди дописується, що й на яку полицю покладено.
+    Так пробний план (перевірка вміщуваності) і проведення використовують один алгоритм."""
     shelves = await _active_shelves(session, warehouse_id)
     used = await _used_capacity(session, warehouse_id, for_update=True)
     products = await get_products(session, [item[0] for item in items])
@@ -202,7 +271,20 @@ async def place_incoming(
 
     shortages: list[CapacityShortage] = []
 
-    for product_id, quantity, package_type in items:
+    ordered_items = sorted(
+        (item for item in items if item[0] in products),
+        key=lambda item: (
+            -volume_m3(
+                products[item[0]].width,
+                products[item[0]].length,
+                products[item[0]].height,
+            ),
+            -Decimal(str(products[item[0]].weight)),
+            item[0],
+        ),
+    )
+
+    for product_id, quantity, package_type in ordered_items:
         product = products.get(product_id)
         if product is None:
             continue
@@ -214,12 +296,16 @@ async def place_incoming(
         if unit_volume <= 0 or unit_weight <= 0:
             unit_volume = ZERO
 
+        suitable_shelves = [
+            shelf for shelf in shelves
+            if _fits_dimensions(product, shelf)
+        ]
+
         ordered_shelves = sorted(
-            shelves,
+            suitable_shelves,
             key=lambda shelf: (
-                0
-                if (shelf.id, product_id, package_type) in existing
-                else 1,
+                volume_m3(shelf.width, shelf.length, shelf.height)
+                - used.get(shelf.id, (ZERO, ZERO))[0],
                 shelf.id,
             ),
         )
@@ -273,13 +359,29 @@ async def place_incoming(
             )
             remaining -= take
             placed += take
+            if placements is not None:
+                placements.append(
+                    ShelfPlacement(
+                        product_id=product_id,
+                        package_type=package_type,
+                        shelf_id=shelf.id,
+                        shelf_code=shelf.code,
+                        rack_code=shelf.rack.code,
+                        quantity=take,
+                    )
+                )
 
         if remaining > 0:
-            reason = (
-                "на складі немає жодної активної полиці"
-                if not shelves
-                else "недостатньо вільного місця за об'ємом і вагою"
-            )
+            if shelves and not suitable_shelves:
+                reason = "габарити товару перевищують габарити доступних полиць"
+            else:
+                reason = _get_capacity_shortage_reason(
+                    suitable_shelves,
+                    used,
+                    unit_volume,
+                    unit_weight,
+                    remaining,
+                )
             shortages.append(
                 CapacityShortage(
                     product_id=product_id,
@@ -413,10 +515,32 @@ async def delete_stock_for_warehouse(session: AsyncSession, warehouse_id: int) -
 
 
 
-async def create_lpn_container(session: AsyncSession, warehouse_id: int) -> LpnContainer:
-    container = LpnContainer(warehouse_id=warehouse_id, qr = f"LPN-{uuid4()}")
-    
+async def create_lpn_container(
+    session: AsyncSession,
+    warehouse_id: int,
+    *,
+    inbound_order_item_id: int | None = None,
+    shelf_id: int | None = None,
+    quantity: Decimal | None = None,
+) -> LpnContainer:
+    """Створює LPN-контейнер (одиницю зберігання) з унікальним QR.
+
+    Код генерується після INSERT, щоб бути коротким і послідовним:
+    ``LPN-0000025`` - його ж друкують на етикетці.
+    """
+
+    container = LpnContainer(
+        warehouse_id=warehouse_id,
+        inbound_order_item_id=inbound_order_item_id,
+        shelf_id=shelf_id,
+        quantity=quantity,
+        qr=f"LPN-{uuid4().hex[:12].upper()}",
+    )
+
     session.add(container)
     await session.flush()
-    
+
+    container.qr = f"LPN-{container.id:07d}"
+    await session.flush()
+
     return container

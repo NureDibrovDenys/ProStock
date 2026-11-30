@@ -204,7 +204,7 @@ StrippedStr: type[str] = Annotated[
     str,
     BeforeValidator(_strip_to_none)
 ]
-UniquePositiveIds: type[list[str]] = Annotated[
-    list[str],
+UniquePositiveIds: type[list[int]] = Annotated[
+    list[int],
     AfterValidator(_validate_unique_positive_ids)
 ]

@@ -20,6 +20,7 @@ from app.orders import list_service
 from app.orders import posting
 from app.orders.models import InboundOrder, OutboundOrder
 from app.orders.schemas import (
+    LpnContainerResponse,
     CapacityCheckResponse,
     InboundOrderCreate,
     InboundOrderResponse,
@@ -32,12 +33,12 @@ from app.orders.schemas import (
     OutboundOrderUpdate,
     OutboundOrderItemResponse,
     PostOrderResult,
+    ShelfPlacementItem,
     StockLevelResponse,
 )
 from app.products.models import Product
 from app.stock import service as stock_service
 from app.stock.models import StockItem
-from app.warehouses.services import fill_service
 
 router: APIRouter = APIRouter(
     prefix="/api/v1/inbound-orders",
@@ -77,6 +78,19 @@ def _scoped_warehouse(current_user: dict, warehouse_id: int | None) -> int | Non
         # Та сама відповідь, що й у _check_warehouse_access
         _check_warehouse_access(current_user, warehouse_id if warehouse_id is not None else -1)
     return own
+
+def _placements_response(placements: list[stock_service.ShelfPlacement]) -> list[ShelfPlacementItem]:
+    return [
+        ShelfPlacementItem(
+            product_id=p.product_id,
+            package_type=p.package_type,
+            shelf_id=p.shelf_id,
+            shelf_code=p.shelf_code,
+            rack_code=p.rack_code,
+            quantity=str(p.quantity),
+        )
+        for p in placements
+    ]
 
 def _ensure_editable(order: InboundOrder | OutboundOrder) -> None:
     """Проведена накладна вже змінила залишки: правка зробила б їх неузгодженими,
@@ -331,9 +345,10 @@ async def post_inbound_order(
         )
     _check_warehouse_access(current_user, order.warehouse_id)
 
+    placed: list[stock_service.ShelfPlacement] = []
     try:
         posted = await posting.post_inbound_order(
-            session, order, current_user.get("id", 1)
+            session, order, current_user.get("id", 1), placements=placed
         )
     except posting.OrderCannotBePostedError as e:
         raise HTTPException(
@@ -356,6 +371,7 @@ async def post_inbound_order(
         items_count=len(posted.items),
         total_quantity=str(total),
         processed_quantity=str(total),
+        placements=_placements_response(placed),
     )
 
 @router.post(
@@ -389,7 +405,24 @@ async def check_inbound_capacity(
             )
         parsed.append((product_id, quantity, package_type))
 
-    capacity = await fill_service.get_warehouse_capacity(session, warehouse_id)
+    shelves = await stock_service._active_shelves(session, warehouse_id)
+    used = await stock_service._used_capacity(session, warehouse_id)
+
+    total_volume = Decimal("0")
+    total_weight = Decimal("0")
+    used_volume = Decimal("0")
+    used_weight = Decimal("0")
+
+    for shelf in shelves:
+        total_volume += volume_m3(shelf.width, shelf.length, shelf.height)
+        total_weight += Decimal(str(shelf.max_weight))
+
+        v, w = used.get(shelf.id, (Decimal("0"), Decimal("0")))
+        used_volume += v
+        used_weight += w
+
+    free_volume = max(Decimal("0"), total_volume - used_volume)
+    free_weight = max(Decimal("0"), total_weight - used_weight)
     products = await stock_service.get_products(
         session, [item[0] for item in parsed]
     )
@@ -405,19 +438,18 @@ async def check_inbound_capacity(
         ) * quantity
         required_weight += Decimal(str(product.weight)) * quantity
 
+    # Пробне розміщення тим самим алгоритмом, що й проведення, потім відкат
+    plan: list[stock_service.ShelfPlacement] = []
     shortages = await stock_service.place_incoming(
-        session, warehouse_id, parsed, order_id=None
+        session, warehouse_id, parsed, order_id=None, placements=plan
     )
     await session.rollback()
-
-    free_volume = Decimal(str(capacity["free_volume_m3"]))
-    free_weight = Decimal(str(capacity["free_weight_kg"]))
 
     return CapacityCheckResponse(
         fits=not shortages,
         required_m3=round(float(required_volume), 4),
         free_m3=round(float(free_volume), 4),
-        total_m3=round(float(capacity["total_volume_m3"]), 4),
+        total_m3=round(float(total_volume), 4),
         required_weight_kg=round(float(required_weight), 3),
         free_weight_kg=round(float(free_weight), 3),
         shortages=[
@@ -432,6 +464,7 @@ async def check_inbound_capacity(
             }
             for s in shortages
         ],
+        placements=_placements_response(plan),
     )
 
 @outbound_router.get(
@@ -808,3 +841,23 @@ async def get_stock_levels(
         )
         for product_id, quantity in sorted(totals.items())
     ]
+
+
+@router.get(
+    "/{order_id}/lpn-containers",
+    response_model=list[LpnContainerResponse],
+    summary="LPN-контейнери накладної для друку етикеток",
+)
+async def list_inbound_order_lpn_containers(
+    order_id: int,
+    current_user: dict = Depends(require_authenticated),
+    session: AsyncSession = Depends(get_async_session),
+):
+    inbound_order = await crud.get_inbound_order(session, order_id)
+    if inbound_order is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Inbound order with ID {order_id} was not found",
+        )
+    _check_warehouse_access(current_user, inbound_order.warehouse_id)
+    return await crud.list_inbound_order_lpn_containers(session, order_id)

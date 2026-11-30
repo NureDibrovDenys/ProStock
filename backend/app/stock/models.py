@@ -178,6 +178,21 @@ class LpnContainer(Base):
         autoincrement=True,
     )
     
+    inbound_order_item_id: Mapped[int | None] = mapped_column(
+        BigInteger,
+        ForeignKey(
+            "inbound_order_item.inbound_order_item_id",
+            ondelete="SET NULL",
+        ),
+        nullable=True,
+        index=True,
+    )
+    
+    quantity: Mapped[Decimal | None] = mapped_column(
+        Numeric(10, 2),
+        nullable=True,
+    )
+    
     qr: Mapped[str] = mapped_column(String(255), nullable=False)
     
     warehouse_id: Mapped[int] = mapped_column(

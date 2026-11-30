@@ -66,7 +66,12 @@ export interface MapRack {
   length: number;
   width: number;
   rotation_angle: number;
+  /** Кількість полиць. Бекенд створює / прибирає полиці до цього числа при збереженні мапи. */
   shelves_count: number;
+  /** Загальна висота стелажа, м - полиці, створені з мапи, ділять її порівну. */
+  height?: number;
+  /** Вантажопідйомність кожної полиці, створеної з мапи, кг. */
+  shelf_max_weight?: number;
 }
 
 export interface MapObstacle {
@@ -471,6 +476,20 @@ export interface CapacityShortage {
   reason: string;
 }
 
+/**
+ * Частина позиції на конкретній полиці. У перевірці вміщуваності - рекомендація (пробний план),
+ * у відповіді проведення - фактичне розміщення; рахує один і той самий алгоритм бекенду.
+ */
+export interface ShelfPlacement {
+  product_id: number;
+  package_type: string;
+  shelf_id: number;
+  shelf_code: string;
+  rack_code: string;
+  /** Кількість в одиницях товару, рядок-Decimal. */
+  quantity: string;
+}
+
 export interface PostOrderResult {
   order_id: number;
   order_type: OrderType;
@@ -479,6 +498,8 @@ export interface PostOrderResult {
   items_count: number;
   total_quantity: string;
   processed_quantity: string;
+  /** Прихідна: куди ліг товар (старий бекенд поле не віддає). */
+  placements?: ShelfPlacement[];
 }
 
 /** Доступний залишок товару на поточному складі, в одиницях виміру товару. */
@@ -497,6 +518,14 @@ export interface CapacityCheck {
   free_m3: number;
   /** Загальна місткість полиць складу, м³. */
   total_m3: number;
+  /** Вага партії, кг. */
+  required_weight_kg: number;
+  /** Доступна вантажопідйомність полиць, кг. */
+  free_weight_kg: number;
+  /** Перелік товарів, які не вдалося розмістити. */
+  shortages: CapacityShortage[];
+  /** Рекомендовані полиці для кожної позиції (старий бекенд поле не віддає). */
+  placements?: ShelfPlacement[];
 }
 
 // ── Авторизація ───────────────────────────────────────────────────────────
@@ -539,4 +568,75 @@ export interface Session {
   user: AuthUser;
   /** Момент (ms), коли access-токен перестане діяти. */
   expiresAt: number;
+}
+
+/** Статус завдання комірника. */
+export type TaskStatus = 'new' | 'assigned' | 'in_progress' | 'completed' | 'canceled';
+
+/** Статус кроку розміщення. */
+export type TaskStepStatus = 'pending' | 'completed' | 'canceled';
+
+export interface WarehouseTaskStep {
+  step_id: number;
+  inbound_order_item_id: number;
+  product_id: number;
+  product_name: string;
+  sku_code: string;
+  target_shelf_id: number | null;
+  completed_by_user_id: number | null;
+  planned_quantity: string;
+  actual_quantity: string;
+  package_type: string;
+  step_status: TaskStepStatus;
+  step_order: number;
+}
+
+export interface WarehouseTaskAssignee {
+  user_id: number;
+  assigned_at: string;
+}
+
+export interface WarehouseTask {
+  task_id: number;
+  warehouse_id: number;
+  inbound_order_id: number;
+  invoice_number: string;
+  task_type: 'putaway' | 'picking';
+  task_status: TaskStatus;
+  priority: number;
+  assignees: WarehouseTaskAssignee[];
+  created_by_user_id: number;
+  notes: string | null;
+  created_at: string;
+  started_at: string | null;
+  completed_at: string | null;
+  steps: WarehouseTaskStep[];
+}
+
+export interface TaskQueueResponse {
+  total: number;
+  items: WarehouseTask[];
+}
+
+export interface TaskScanResult {
+  matched: boolean;
+  task_id: number;
+  step_id: number;
+  shelf_id: number;
+  shelf_code: string;
+  rack_code: string;
+  step_status: TaskStepStatus;
+  next_step_id: number | null;
+}
+
+
+/** LPN-контейнер (етикетка) з проведеної прихідної накладної. */
+export interface LpnContainer {
+  lpn_container_id: number;
+  qr: string;
+  quantity: string | null;
+  shelf_id: number | null;
+  shelf_code: string | null;
+  rack_code: string | null;
+  created_at: string;
 }

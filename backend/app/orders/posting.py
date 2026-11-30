@@ -28,6 +28,29 @@ async def _lock_order_status(
         raise OrderCannotBePostedError(f"Накладну {order_id} не знайдено")
     return status
 
+async def _create_lpn_containers(
+    session: AsyncSession,
+    order: InboundOrder,
+    placements: list[stock_service.ShelfPlacement],
+) -> None:
+    """Кожне фактичне розміщення отримує LPN-контейнер з власним QR."""
+
+    items_by_key = {
+        (item.product_id, item.package_type): item for item in order.items
+    }
+    for placement in placements:
+        item = items_by_key.get((placement.product_id, placement.package_type))
+        if item is None:
+            continue
+        await stock_service.create_lpn_container(
+            session,
+            order.warehouse_id,
+            inbound_order_item_id=item.id,
+            shelf_id=placement.shelf_id,
+            quantity=placement.quantity,
+        )
+
+
 def _ensure_draft(order_status: OrderStatus, invoice_number: str) -> None:
     if order_status != OrderStatus.DRAFT:
         raise OrderCannotBePostedError(
@@ -39,8 +62,9 @@ async def post_inbound_order(
     session: AsyncSession,
     order: InboundOrder,
     user_id: int,
+    placements: list[stock_service.ShelfPlacement] | None = None,
 ) -> InboundOrder:
-    
+    """placements - якщо передано, сюди потрапить фактичне розміщення по полицях."""
     status = await _lock_order_status(session, order.id, InboundOrder)
     _ensure_draft(status, order.invoice_number)
 
@@ -51,15 +75,21 @@ async def post_inbound_order(
     if not items:
         raise OrderCannotBePostedError("Накладна без позицій не може бути проведена")
 
+    actual_placements: list[stock_service.ShelfPlacement] = []
     shortages = await stock_service.place_incoming(
         session,
         order.warehouse_id,
         items,
         user_id=user_id,
         order_id=order.id,
+        placements=actual_placements,
     )
     if shortages:
         raise stock_service.InsufficientCapacityError(shortages)
+
+    if placements is not None:
+        placements.extend(actual_placements)
+    await _create_lpn_containers(session, order, actual_placements)
 
     order.order_status = OrderStatus.COMPLETED
     await session.commit()

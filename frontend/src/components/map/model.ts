@@ -28,6 +28,10 @@ export interface ShapeObject {
   /** id запису на бекенді - щоб при збереженні оновити, а не створити заново. */
   serverId?: number;
   shelves?: number;
+  /** Загальна висота стелажа, м. */
+  rackHeight?: number;
+  /** Вантажопідйомність однієї полиці, кг. */
+  shelfMaxWeight?: number;
   cap?: number | null;
   obstacleType?: ObstacleType;
   maxHeight?: number | null;
@@ -101,14 +105,27 @@ export const POINT_TYPES: Array<{ value: PointType; label: string }> = [
   { value: 'outbound', label: 'Точка відвантаження' },
 ];
 
-/** Пресети стелажів: w - довжина, h - глибина (м), s - кількість полиць. */
+/**
+ * Пресети стелажів: w - довжина, h - глибина (м), s - кількість полиць,
+ * rh - висота стелажа (м), mw - вантажопідйомність полиці (кг).
+ */
 export const RACK_PRESETS = [
-  { n: 'Полицевий легкий', w: 2, h: 0.6, s: 5 },
-  { n: 'Фронтальний палетний', w: 2.7, h: 1.1, s: 3 },
-  { n: 'Глибинний палетний', w: 2.7, h: 2.2, s: 3 },
-  { n: 'Довгий стелаж', w: 6, h: 0.8, s: 4 },
-  { n: 'Консольний', w: 4, h: 1, s: 3 },
+  { n: 'Полицевий легкий', w: 2, h: 0.6, s: 5, rh: 2, mw: 150 },
+  { n: 'Фронтальний палетний', w: 2.7, h: 1.1, s: 3, rh: 4.5, mw: 1000 },
+  { n: 'Глибинний палетний', w: 2.7, h: 2.2, s: 3, rh: 4.5, mw: 1000 },
+  { n: 'Довгий стелаж', w: 6, h: 0.8, s: 4, rh: 2.4, mw: 300 },
+  { n: 'Консольний', w: 4, h: 1, s: 3, rh: 3, mw: 500 },
 ];
+
+/** Значення для стелажів, збережених до появи висоти й вантажопідйомності (як на бекенді). */
+export const DEFAULT_RACK_HEIGHT = 2;
+export const DEFAULT_SHELF_MAX_WEIGHT = 100;
+/** Мінімальна висота полиці - бекенд відхилить стелаж, де на полицю припадає менше. */
+export const MIN_SHELF_HEIGHT = 0.05;
+
+/** Висота однієї полиці, яку отримають полиці, створені з мапи. */
+export const shelfHeightOf = (o: Pick<ShapeObject, 'rackHeight' | 'shelves'>) =>
+  Math.floor(((o.rackHeight ?? DEFAULT_RACK_HEIGHT) / Math.max(1, o.shelves ?? 1)) * 100) / 100;
 
 const r2 = (n: number) => Math.round(n * 100) / 100;
 
@@ -144,6 +161,8 @@ export function fromApi(map: WarehouseMap): MapObject[] {
       h: Number(r.width),
       a: Number(r.rotation_angle ?? 0),
       shelves: r.shelves_count,
+      rackHeight: r.height == null ? DEFAULT_RACK_HEIGHT : Number(r.height),
+      shelfMaxWeight: r.shelf_max_weight == null ? DEFAULT_SHELF_MAX_WEIGHT : Number(r.shelf_max_weight),
     });
   }
   for (const o of map.obstacles) {
@@ -214,7 +233,14 @@ export function toApi(objs: MapObject[]): WarehouseMap {
     const geo = { coord_x: r2(o.x), coord_y: r2(o.y), length: r2(o.w), width: r2(o.h), rotation_angle: r2(o.a) };
     switch (o.t) {
       case 'rack':
-        map.racks.push({ rack_id: o.serverId, rack_code: o.name.trim(), ...geo, shelves_count: o.shelves ?? 1 });
+        map.racks.push({
+          rack_id: o.serverId,
+          rack_code: o.name.trim(),
+          ...geo,
+          shelves_count: o.shelves ?? 1,
+          height: r2(o.rackHeight ?? DEFAULT_RACK_HEIGHT),
+          shelf_max_weight: Math.round((o.shelfMaxWeight ?? DEFAULT_SHELF_MAX_WEIGHT) * 1000) / 1000,
+        });
         break;
       case 'obst':
         map.obstacles.push({
@@ -288,6 +314,13 @@ export function validateMap(objs: MapObject[]): string[] {
   }
   if (objs.some((o) => isPartition(o) && dist(o.start, o.end) < MIN_PARTITION_LENGTH)) {
     errors.push(`Є перегородка коротша за ${MIN_PARTITION_LENGTH} м`);
+  }
+  for (const o of objs) {
+    if (o.t === 'rack' && (o.shelves ?? 1) > 0 && shelfHeightOf(o) < MIN_SHELF_HEIGHT) {
+      errors.push(
+        `Стелаж «${o.name}» занизький для ${o.shelves} полиць: на полицю має припадати від ${MIN_SHELF_HEIGHT} м`,
+      );
+    }
   }
   return errors;
 }

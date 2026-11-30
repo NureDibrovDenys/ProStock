@@ -11,6 +11,7 @@ from app.utils.role_checker import RoleChecker
 from app.routers.map import _check_warehouse_access
 from app.utils.security import get_current_user
 from app.warehouses import crud
+from app.warehouses.models import shelf_code_order
 from app.warehouses.services import fill_service
 from app.warehouses.schemas import (
     RackDetailsResponse,
@@ -179,7 +180,7 @@ def _shelf_to_info(shelf, fill=None) -> ShelfInfoResponse:
     )
 
 def _rack_to_summary(rack, fill=None) -> RackSummaryResponse:
-    shelves_count = len(rack.shelves) if rack.shelves else rack.shelves_count
+    shelves_count = len(rack.shelves)
     if fill is None:
         return RackSummaryResponse(
             rack_id=rack.id,
@@ -280,7 +281,10 @@ async def get_rack(
         rack_code=rack.code,
         zone_name=None,
         updated_at=None,
-        shelves=[_shelf_to_info(s, shelf_fills.get(s.id)) for s in rack.shelves],
+        shelves=[
+            _shelf_to_info(s, shelf_fills.get(s.id))
+            for s in sorted(rack.shelves, key=shelf_code_order)
+        ],
         volume_fill_percent=fill.volume_fill_percent if fill is not None else 0.0,
         weight_fill_percent=fill.weight_fill_percent if fill is not None else 0.0,
         used_volume_m3=round(float(fill.used_volume_m3), 4) if fill is not None else 0.0,

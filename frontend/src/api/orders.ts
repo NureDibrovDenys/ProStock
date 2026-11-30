@@ -1,6 +1,7 @@
 import { request } from './client';
 import type {
   CapacityCheck,
+  LpnContainer,
   InboundOrder,
   InboundOrderItemPayload,
   InboundOrderPayload,
@@ -31,11 +32,15 @@ export const updateInboundOrder = (orderId: number, payload: Partial<InboundOrde
 export const postInboundOrder = (orderId: number) =>
   request<PostOrderResult>(`${INBOUND}/${orderId}/post`, { method: 'POST' });
 
+export const getInboundOrderLpnContainers = (orderId: number) =>
+  request<LpnContainer[]>(`${INBOUND}/${orderId}/lpn-containers`);
+
 export const checkInboundCapacity = (warehouseId: number, items: InboundOrderItemPayload[]) =>
   request<CapacityCheck>(`${INBOUND}/capacity-check`, {
     method: 'POST',
     query: { warehouse_id: warehouseId },
-    body: { items },
+    // Бекенд приймає саме список позицій (items: list[dict]), обгортка {items} давала 422
+    body: items,
   });
 
 export const getOutboundOrders = (query: { search?: string; order_status?: OrderStatus; page_size?: number } = {}) =>
