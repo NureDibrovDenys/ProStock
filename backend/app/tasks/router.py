@@ -34,12 +34,6 @@ warehouse_tasks_router: APIRouter = APIRouter(
     tags=["Warehouse Tasks"],
 )
 
-#: Черга та виконання завдань комірника.
-task_queue_router: APIRouter = APIRouter(
-    prefix="/api/v1/tasks",
-    tags=["Warehouse Tasks"],
-)
-
 require_manager_or_admin: RoleChecker = RoleChecker(
     RoleName.ROOT.value,
     RoleName.ADMIN.value,
@@ -473,7 +467,7 @@ def _ensure_storekeeper_can_work(current_user: dict, task: WarehouseTask) -> Non
         )
 
 
-@tasks_router.get(
+@inbound_order_tasks_router.get(
     "/{order_id}/task",
     response_model=WarehouseTaskResponse,
     summary="Завдання комірника, створене з накладної",
@@ -505,62 +499,7 @@ async def get_order_task(
     return _task_to_response(task)
 
 
-@task_queue_router.get(
-    "",
-    response_model=TaskQueueResponse,
-    summary="Черга завдань складу",
-    description=(
-        "Комірник бачить власні завдання та загальну чергу свого складу. "
-        "Менеджер і адміністратор - усі завдання складу."
-    ),
-)
-async def list_tasks(
-    statuses: list[TaskStatus] | None = Query(
-        default=None,
-        alias="status",
-        description="Фільтр за статусами завдання",
-    ),
-    warehouse_id: int | None = Query(default=None, gt=0),
-    page: int = Query(default=1, ge=1),
-    page_size: int = Query(default=50, ge=1, le=100),
-    current_user: dict = Depends(get_current_user),
-    session: AsyncSession = Depends(get_async_session),
-) -> TaskQueueResponse:
-    scope: int = _warehouse_scope(current_user, warehouse_id)
-    offset: int = (page - 1) * page_size
-
-    tasks, total = await task_service.list_warehouse_tasks(
-        session,
-        warehouse_id=scope,
-        statuses=statuses,
-        user_id=_extract_user_id(current_user),
-        only_own_or_queue=_is_storekeeper(current_user),
-        limit=page_size,
-        offset=offset,
-    )
-    return TaskQueueResponse(
-        total=total,
-        items=[_task_to_response(task) for task in tasks],
-    )
-
-
-@task_queue_router.get(
-    "/{task_id}",
-    response_model=WarehouseTaskResponse,
-    summary="Деталі завдання з кроками",
-)
-async def get_task(
-    task_id: int = Path(..., gt=0),
-    current_user: dict = Depends(get_current_user),
-    session: AsyncSession = Depends(get_async_session),
-) -> WarehouseTaskResponse:
-    task: WarehouseTask = await _load_task(session, task_id)
-    _check_warehouse_access(current_user, task.warehouse_id)
-    _ensure_storekeeper_can_work(current_user, task)
-    return _task_to_response(task)
-
-
-@task_queue_router.post(
+@warehouse_tasks_router.post(
     "/{task_id}/start",
     response_model=WarehouseTaskResponse,
     summary="Взяти завдання в роботу",
@@ -586,7 +525,7 @@ async def start_task(
     return _task_to_response(task)
 
 
-@task_queue_router.post(
+@warehouse_tasks_router.post(
     "/{task_id}/steps/{step_id}/scan",
     response_model=StepScanResponse,
     summary="Перевірити QR полиці на кроці розміщення",
@@ -634,7 +573,7 @@ async def scan_step(
     )
 
 
-@task_queue_router.post(
+@warehouse_tasks_router.post(
     "/{task_id}/steps/{step_id}/complete",
     response_model=WarehouseTaskResponse,
     summary="Підтвердити крок розміщення",
