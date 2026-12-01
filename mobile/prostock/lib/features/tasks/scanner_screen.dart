@@ -196,6 +196,15 @@ class _ScannerScreenState extends State<ScannerScreen> {
     });
 
     if (_phase == _Phase.shelf) {
+      if (value.toUpperCase().startsWith('LPN-')) {
+        HapticFeedback.heavyImpact();
+        setState(() {
+          _scanError = 'Це QR-код контейнера. Спершу відскануйте QR полиці.';
+          _state = _ScanState.error;
+          _busy = false;
+        });
+        return;
+      }
       try {
         final result = await widget.repository.scan(task.id, step.id, value);
         if (!mounted) return;

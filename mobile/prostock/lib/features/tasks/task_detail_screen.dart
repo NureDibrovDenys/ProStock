@@ -134,6 +134,14 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
     final value = qr?.trim() ?? '';
     if (value.isEmpty || !mounted) return;
 
+    if (value.toUpperCase().startsWith('LPN-')) {
+      setState(() {
+        _scanError = 'Це QR-код контейнера. Спершу відскануйте QR полиці.';
+        _mismatches++;
+      });
+      return;
+    }
+
     setState(() {
       _busy = true;
       _scan = null;
@@ -577,7 +585,7 @@ class _CurrentStepCard extends StatelessWidget {
               Expanded(
                 child: _PlaceBox(
                   label: 'КУДИ',
-                  value: '${step.targetRackCode ?? '—'} · $shelfCode',
+                  value: step.targetShelfQr ?? shelfCode,
                   color: AppColors.warningChip.withValues(alpha: 0.25),
                   textColor: AppColors.warningChipText,
                   borderColor: AppColors.warning,
