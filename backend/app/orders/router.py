@@ -405,6 +405,15 @@ async def check_inbound_capacity(
             )
         parsed.append((product_id, quantity, package_type))
 
+    # Невідомі товари не можна "вмістити": інакше план хибно повертав би fits=true.
+    known_products = await stock_service.get_products(session, [item[0] for item in parsed])
+    missing_ids = sorted({item[0] for item in parsed} - set(known_products))
+    if missing_ids:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Товар не знайдено: {', '.join(map(str, missing_ids))}",
+        )
+
     shelves = await stock_service._active_shelves(session, warehouse_id)
     used = await stock_service._used_capacity(session, warehouse_id)
 
