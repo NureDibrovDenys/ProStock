@@ -5,6 +5,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 # backend
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
 
+
 class Settings(BaseSettings):
     SECRET_KEY: SecretStr = SecretStr("")
     DEBUG: bool = False
@@ -82,5 +83,6 @@ class Settings(BaseSettings):
         env_file_encoding='utf-8',
         extra="ignore"
     )
+
 
 settings = Settings()

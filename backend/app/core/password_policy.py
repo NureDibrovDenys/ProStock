@@ -1,10 +1,9 @@
-from __future__ import annotations
-
 import re
 
 MIN_PASSWORD_LENGTH: int = 8
 MAX_PASSWORD_LENGTH: int = 128
-MAX_PASSWORD_BYTES: int = 72 # bcrypt limitation
+MAX_PASSWORD_BYTES: int = 72  # bcrypt limitation
+
 
 def validate_password_strength(value: str) -> str:
     """

@@ -41,15 +41,13 @@ STOREKEEPER_MANAGE_ROLES: frozenset[RoleName] = frozenset({RoleName.WAREHOUSE_MA
 # Editing map of a warehouse — only admin
 WAREHOUSE_MAP_WRITE_ROLES: frozenset[RoleName] = ADMIN_ROLES
 
-# Suppliers and recipients directories — admins and  managers
-DIRECTORY_MANAGE_ROLES: frozenset[RoleName] = ADMIN_ROLES | {RoleName.WAREHOUSE_MANAGER}
-
 # Inbound and outbound orders: creating, editing, posting — admins and managers
 ORDER_MANAGE_ROLES: frozenset[RoleName] = ADMIN_ROLES | {RoleName.WAREHOUSE_MANAGER}
 
 # Shelves: creating, editing, deleting — admins and managers
 # (mirrors 'require_write' in app/warehouses/router.py)
 SHELF_MANAGE_ROLES: frozenset[RoleName] = ADMIN_ROLES | {RoleName.WAREHOUSE_MANAGER}
+
 
 def permissions_for(role_name: RoleName | str) -> dict[str, bool]:
     """

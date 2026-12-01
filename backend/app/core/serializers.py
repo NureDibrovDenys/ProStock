@@ -1,6 +1,7 @@
 from app.core.enums import RoleName
 from app.users.schemas import UserListItem
 
+
 def serialize_user(user) -> UserListItem:
     """
     ORM User ==> list item for the frontend.
