@@ -1,6 +1,7 @@
 services:
   db:
     image: postgres:16-alpine
+    restart: unless-stopped
     environment:
       POSTGRES_DB: ${DB_NAME:-prostock}
       POSTGRES_USER: ${DB_USER:-prostock}
@@ -16,6 +17,7 @@ services:
       retries: 10
 
   backend:
+    restart: unless-stopped
     build:
       context: ./backend
     develop:
@@ -61,6 +63,7 @@ services:
       - "${BACKEND_PORT:-8000}:8000"
 
   frontend:
+    restart: unless-stopped
     build:
       context: ./frontend
     depends_on:

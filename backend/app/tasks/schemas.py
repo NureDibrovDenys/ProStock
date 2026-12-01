@@ -135,6 +135,9 @@ class WarehouseTaskStepResponse(BaseModel):
     product_name: str
     sku_code: str
     target_shelf_id: int | None
+    target_shelf_code: str | None = None
+    target_shelf_qr: str | None = None
+    target_rack_code: str | None = None
     completed_by_user_id: int | None
     planned_quantity: Decimal
     actual_quantity: Decimal

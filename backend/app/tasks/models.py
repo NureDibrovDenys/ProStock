@@ -347,6 +347,11 @@ class WarehouseTaskStep(Base):
         foreign_keys=[completed_by_user_id],
         lazy="selectin",
     )
+    target_shelf: Mapped["Shelf | None"] = relationship(
+        "Shelf",
+        foreign_keys=[target_shelf_id],
+        lazy="selectin",
+    )
     
     __table_args__ = (
         CheckConstraint(

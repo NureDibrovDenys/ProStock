@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:prostock/core/api_exception.dart';
+import 'package:prostock/features/tasks/scanner_screen.dart';
 import 'package:prostock/features/tasks/task_detail_screen.dart';
 import 'package:prostock/features/tasks/task_models.dart';
 import 'package:prostock/features/tasks/task_queue_screen.dart';
@@ -13,6 +14,7 @@ WarehouseTask buildTask({
 }) {
   return WarehouseTask.fromJson({
     'task_id': 7,
+    'inbound_order_id': 1,
     'invoice_number': 'INV-1',
     'task_status': switch (status) {
       TaskStatus.queued => 'new',
@@ -30,6 +32,8 @@ WarehouseTask buildTask({
         'planned_quantity': '5.00',
         'actual_quantity': '0.00',
         'target_shelf_id': 3,
+        'target_shelf_code': 'R1-1',
+        'target_shelf_qr': 'QR-R1-1',
         'step_status': firstStep == TaskStepStatus.completed ? 'completed' : 'pending',
         'step_order': 0,
       },
@@ -85,6 +89,18 @@ class FakeTasksApi implements TasksApi {
     _task = buildTask(status: TaskStatus.completed, firstStep: TaskStepStatus.completed);
     return _task;
   }
+
+  @override
+  Future<List<LpnContainer>> lpnContainers(int orderId) async => const [
+        LpnContainer(
+          id: 1,
+          qr: 'LPN-1',
+          quantity: '5',
+          shelfId: 3,
+          shelfCode: 'R1-1',
+          rackCode: 'R1',
+        ),
+      ];
 }
 
 void main() {
@@ -97,9 +113,9 @@ void main() {
       ),
     );
 
-    expect(find.text('Накладна INV-1'), findsOneWidget);
-    expect(find.text('У роботі'), findsOneWidget);
-    expect(find.text('Кроків: 0 з 2'), findsOneWidget);
+    expect(find.text('Завдання #7 · Накладна INV-1'), findsOneWidget);
+    expect(find.text('В процесі'), findsOneWidget);
+    expect(find.text('0 з 2 кроків'), findsOneWidget);
   });
 
   testWidgets('екран деталей показує кроки в порядку пріоритету', (tester) async {
@@ -184,6 +200,75 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Черга порожня'), findsOneWidget);
+  });
+
+  testWidgets('сканер: правильний QR підтверджує полицю і пропонує LPN',
+      (tester) async {
+    final api = FakeTasksApi();
+
+    await tester.pumpWidget(
+      MaterialApp(home: ScannerScreen(repository: api)),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+
+    expect(find.text('Скануємо: полиця R1-1'), findsOneWidget);
+    expect(find.text('Що очікуємо'), findsOneWidget);
+
+    await tester.tap(find.text('Демо: правильний QR'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+
+    expect(find.text('Полицю підтверджено'), findsOneWidget);
+    expect(find.text('Сканувати LPN'), findsOneWidget);
+    expect(api.scanCalls, 1);
+  });
+
+  testWidgets('сканер: інший QR показує помилку з очікуваним кодом',
+      (tester) async {
+    final api = FakeTasksApi()..failScan = true;
+
+    await tester.pumpWidget(
+      MaterialApp(home: ScannerScreen(repository: api)),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+
+    await tester.tap(find.text('Демо: інший QR'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+
+    expect(find.text('Полицю не підтверджено'), findsOneWidget);
+    expect(find.text('Очікували'), findsOneWidget);
+    expect(find.text('Відскановано'), findsOneWidget);
+    expect(find.text('Сканувати ще раз'), findsOneWidget);
+  });
+
+  testWidgets('сканер: фаза LPN підтверджує контейнер і завершує крок',
+      (tester) async {
+    final api = FakeTasksApi();
+
+    await tester.pumpWidget(
+      MaterialApp(home: ScannerScreen(repository: api)),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+
+    await tester.tap(find.text('Демо: правильний QR'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+
+    await tester.tap(find.text('Сканувати LPN'));
+    await tester.pump();
+
+    expect(find.text('Скануємо: контейнер LPN-1'), findsOneWidget);
+
+    await tester.tap(find.text('Демо: правильний QR'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+
+    expect(find.text('Контейнер підтверджено'), findsOneWidget);
+    expect(find.text('На головну'), findsOneWidget);
   });
 }
 

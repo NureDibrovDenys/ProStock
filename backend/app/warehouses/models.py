@@ -807,7 +807,7 @@ class Shelf(Base):
         nullable=True
     )
 
-    rack: Mapped["Rack"] = relationship(back_populates="shelves")
+    rack: Mapped["Rack"] = relationship(back_populates="shelves", lazy="selectin")
     
     __table_args__ = (
         CheckConstraint(
