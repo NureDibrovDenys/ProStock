@@ -17,6 +17,7 @@ from sqlalchemy.orm.interfaces import LoaderOption
 from app.core.enums import (
     OrderStatus,
     RoleName,
+    UserStatus,
     ShelfStatus,
     TaskStatus,
     TaskStepStatus,
@@ -112,19 +113,46 @@ def _escape_like_pattern(value: str) -> str:
     )
 
 
+def _role_to_value(role_obj: object) -> str:
+    """Перетворює роль (ORM Role, RoleName або рядок) у значення API.
+
+    ORM `Role.name` - це `RoleName`, а в самого enum `.name` дорівнює
+    "WORKER". Тому просто `getattr(obj, "name")` дає "WORKER" замість
+    "storekeeper" - саме цей рядок і ламав перевірки доступу.
+    """
+    if role_obj is None:
+        return ""
+
+    if isinstance(role_obj, RoleName):
+        return role_obj.value
+
+    name = getattr(role_obj, "name", None)
+    if isinstance(name, RoleName):
+        return name.value
+    if isinstance(name, str):
+        try:
+            return RoleName[name.upper()].value
+        except KeyError:
+            return name
+
+    return str(role_obj)
+
+
 def _extract_user_role(user: User) -> str:
-    role_obj = getattr(user, "role", None)
-    role_name = getattr(role_obj, "name", role_obj)
-    return str(role_name) if role_name is not None else ""
+    return _role_to_value(getattr(user, "role", None))
 
 
 def _is_user_active(user: User) -> bool:
     if not getattr(user, "is_active", True):
         return False
+
     status_val = getattr(user, "status", None)
-    if status_val is not None and str(status_val).lower() != "active":
-        return False
-    return True
+    if status_val is None:
+        return True
+
+    # str(UserStatus.ACTIVE) == "UserStatus.ACTIVE", тому порівнюємо значення
+    value = status_val.value if isinstance(status_val, UserStatus) else str(status_val)
+    return value.lower() == "active"
 
 
 async def _load_and_verify_actor(
@@ -803,7 +831,7 @@ async def _validate_assignees(
                 f"User with ID {user_id} is deactivated and cannot perform tasks"
             )
 
-        user_role = getattr(assignee.role, "name", assignee.role)
+        user_role = _extract_user_role(assignee)
         is_not_storekeeper: bool = user_role != RoleName.WORKER.value
         if is_not_storekeeper:
             raise InvalidAssigneeError(
@@ -988,7 +1016,6 @@ async def create_putaway_task_from_inbound_order(
         task_type=TaskType.PUTAWAY,
         task_status=initial_status,
         priority=data.priority,
-        assigned_to_user_id=data.assigned_to_user_id,
         created_by_user_id=created_by_user_id,
         notes=data.notes,
     )
