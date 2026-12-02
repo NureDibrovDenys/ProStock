@@ -8,8 +8,14 @@ import pytest
 from app.stock import service
 
 
-def create_product(product_id=1, width="1", length="1",
-                   height="1", weight="10"):
+def create_product(
+    product_id=1,
+    width="1",
+    length="1",
+    height="1",
+    weight="10",
+    units_per_package=None,
+):
     return SimpleNamespace(
         id=product_id,
         name=f"Product {product_id}",
@@ -18,6 +24,7 @@ def create_product(product_id=1, width="1", length="1",
         length=Decimal(length),
         height=Decimal(height),
         weight=Decimal(weight),
+        units_per_package=units_per_package,
     )
 
 
