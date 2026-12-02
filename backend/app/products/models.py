@@ -63,9 +63,7 @@ class Product(Base):
         nullable=False,
         index=True
     )
-    
     units_per_package: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    
     name: Mapped[str] = mapped_column(
         "product_name",
         String(255),

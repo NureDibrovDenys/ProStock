@@ -1,6 +1,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import dataclass
 from decimal import Decimal, ROUND_DOWN
 from uuid import uuid4
@@ -14,7 +15,7 @@ from app.core.units import volume_m3
 from app.products.models import Product
 from app.stock.models import LpnContainer, StockItem, StockMovement
 from app.warehouses.models import Rack, Shelf
-from collections.abc import Iterator
+
 ZERO = Decimal("0")
 QUANTITY_STEP = Decimal("0.01")
 
@@ -271,8 +272,6 @@ def split_into_packages(
         remaining -= package_quantity
 
 
-
-
 async def place_incoming(
     session: AsyncSession,
     warehouse_id: int,
@@ -316,7 +315,6 @@ async def place_incoming(
         unit_weight = Decimal(str(product.weight))
         remaining = Decimal(str(quantity))
         placed = ZERO
-        
         units_per_package = product.units_per_package
 
         if unit_volume <= 0 or unit_weight <= 0:
@@ -336,183 +334,126 @@ async def place_incoming(
             ),
         )
 
-        for shelf in ordered_shelves:
-            for package_quantity in split_into_packages(
-                remaining,
-                units_per_package,
-            ):
-                package_remaining = package_quantity
+        # Без units_per_package уся кількість - одна «упаковка», яку можна ділити
+        # між полицями за вільним місцем, як і раніше. З units_per_package кожна
+        # коробка лягає на одну полицю цілою; якщо цілою не влазить нікуди,
+        # розміщення зупиняється, а решта йде в нестачу.
+        for package_quantity in split_into_packages(
+            remaining,
+            units_per_package,
+        ):
+            package_remaining = package_quantity
 
-                for shelf in ordered_shelves:
-                    if package_remaining <= ZERO:
-                        break
-
-                    used_volume, used_weight = used.get(
-                        shelf.id, (ZERO, ZERO)
-                    )
-
-                    free_volume = (
-                        volume_m3(
-                            shelf.width,
-                            shelf.length,
-                            shelf.height,
-                        ) - used_volume
-                    )
-                    free_weight = (
-                        Decimal(str(shelf.max_weight)) - used_weight
-                    )
-
-                    if free_volume <= ZERO or free_weight <= ZERO:
-                        continue
-
-                    if units_per_package is None:
-                        by_volume = (
-                            free_volume / unit_volume
-                            if unit_volume > ZERO
-                            else Decimal("1e12")
-                        )
-                        by_weight = (
-                            free_weight / unit_weight
-                            if unit_weight > ZERO
-                            else Decimal("1e12")
-                        )
-
-                        capacity = min(
-                            by_volume,
-                            by_weight,
-                            package_remaining,
-                        )
-
-                        take = capacity.quantize(
-                            QUANTITY_STEP,
-                            rounding=ROUND_DOWN,
-                        )
-
-                        if take <= ZERO:
-                            continue
-
-                    else:
-                        take = package_remaining
-
-                        if (
-                            unit_volume * take > free_volume
-                            or unit_weight * take > free_weight
-                        ):
-                            continue
-
-                    key = (shelf.id, product_id, package_type)
-                    stock_item = existing.get(key)
-
-                    if stock_item is None:
-                        stock_item = StockItem(
-                            product_id=product_id,
-                            shelf_id=shelf.id,
-                            warehouse_id=warehouse_id,
-                            quantity=take,
-                            package_type=package_type,
-                        )
-                        session.add(stock_item)
-                        existing[key] = stock_item
-                    else:
-                        stock_item.quantity = (
-                            Decimal(str(stock_item.quantity)) + take
-                        )
-
-                    session.add(
-                        StockMovement(
-                            product_id=product_id,
-                            shelf_id=shelf.id,
-                            warehouse_id=warehouse_id,
-                            quantity=take,
-                            movement_type=StockMovementType.INBOUND_ORDER,
-                            order_id=order_id,
-                            created_by_user_id=user_id,
-                        )
-                    )
-
-                    used[shelf.id] = (
-                        used_volume + unit_volume * take,
-                        used_weight + unit_weight * take,
-                    )
-
-                    package_remaining -= take
-                    remaining -= take
-                    placed += take
-
-                    if placements is not None:
-                        placements.append(
-                            ShelfPlacement(
-                                product_id=product_id,
-                                package_type=package_type,
-                                shelf_id=shelf.id,
-                                shelf_code=shelf.code,
-                                rack_code=shelf.rack.code,
-                                quantity=take,
-                            )
-                        )
-
-                if package_remaining > ZERO:
+            for shelf in ordered_shelves:
+                if package_remaining <= ZERO:
                     break
 
-            if remaining <= 0:
-                break
-            used_volume, used_weight = used.get(shelf.id, (ZERO, ZERO))
-            free_volume = volume_m3(shelf.width, shelf.length, shelf.height) - used_volume
-            free_weight = Decimal(str(shelf.max_weight)) - used_weight
-            if free_volume <= 0 or free_weight <= 0:
-                continue
-
-            by_volume = free_volume / unit_volume if unit_volume > 0 else Decimal("1e12")
-            by_weight = free_weight / unit_weight if unit_weight > 0 else Decimal("1e12")
-            capacity = min(by_volume, by_weight, remaining)
-            take = capacity.quantize(QUANTITY_STEP, rounding=ROUND_DOWN)
-            if take <= 0:
-                continue
-
-            key = (shelf.id, product_id, package_type)
-            stock_item = existing.get(key)
-            if stock_item is None:
-                stock_item = StockItem(
-                    product_id=product_id,
-                    shelf_id=shelf.id,
-                    warehouse_id=warehouse_id,
-                    quantity=take,
-                    package_type=package_type,
+                used_volume, used_weight = used.get(
+                    shelf.id, (ZERO, ZERO)
                 )
-                session.add(stock_item)
-                existing[key] = stock_item
-            else:
-                stock_item.quantity = Decimal(str(stock_item.quantity)) + take
 
-            session.add(
-                StockMovement(
-                    product_id=product_id,
-                    shelf_id=shelf.id,
-                    warehouse_id=warehouse_id,
-                    quantity=take,
-                    movement_type=StockMovementType.INBOUND_ORDER,
-                    order_id=order_id,
-                    created_by_user_id=user_id,
+                free_volume = (
+                    volume_m3(
+                        shelf.width,
+                        shelf.length,
+                        shelf.height,
+                    ) - used_volume
                 )
-            )
+                free_weight = (
+                    Decimal(str(shelf.max_weight)) - used_weight
+                )
 
-            used[shelf.id] = (
-                used_volume + unit_volume * take,
-                used_weight + unit_weight * take,
-            )
-            remaining -= take
-            placed += take
-            if placements is not None:
-                placements.append(
-                    ShelfPlacement(
+                if free_volume <= ZERO or free_weight <= ZERO:
+                    continue
+
+                if units_per_package is None:
+                    by_volume = (
+                        free_volume / unit_volume
+                        if unit_volume > ZERO
+                        else Decimal("1e12")
+                    )
+                    by_weight = (
+                        free_weight / unit_weight
+                        if unit_weight > ZERO
+                        else Decimal("1e12")
+                    )
+
+                    capacity = min(
+                        by_volume,
+                        by_weight,
+                        package_remaining,
+                    )
+
+                    take = capacity.quantize(
+                        QUANTITY_STEP,
+                        rounding=ROUND_DOWN,
+                    )
+
+                    if take <= ZERO:
+                        continue
+
+                else:
+                    take = package_remaining
+
+                    if (
+                        unit_volume * take > free_volume
+                        or unit_weight * take > free_weight
+                    ):
+                        continue
+
+                key = (shelf.id, product_id, package_type)
+                stock_item = existing.get(key)
+
+                if stock_item is None:
+                    stock_item = StockItem(
                         product_id=product_id,
-                        package_type=package_type,
                         shelf_id=shelf.id,
-                        shelf_code=shelf.code,
-                        rack_code=shelf.rack.code,
+                        warehouse_id=warehouse_id,
                         quantity=take,
+                        package_type=package_type,
+                    )
+                    session.add(stock_item)
+                    existing[key] = stock_item
+                else:
+                    stock_item.quantity = (
+                        Decimal(str(stock_item.quantity)) + take
+                    )
+
+                session.add(
+                    StockMovement(
+                        product_id=product_id,
+                        shelf_id=shelf.id,
+                        warehouse_id=warehouse_id,
+                        quantity=take,
+                        movement_type=StockMovementType.INBOUND_ORDER,
+                        order_id=order_id,
+                        created_by_user_id=user_id,
                     )
                 )
+
+                used[shelf.id] = (
+                    used_volume + unit_volume * take,
+                    used_weight + unit_weight * take,
+                )
+
+                package_remaining -= take
+                remaining -= take
+                placed += take
+
+                if placements is not None:
+                    placements.append(
+                        ShelfPlacement(
+                            product_id=product_id,
+                            package_type=package_type,
+                            shelf_id=shelf.id,
+                            shelf_code=shelf.code,
+                            rack_code=shelf.rack.code,
+                            quantity=take,
+                        )
+                    )
+
+            if package_remaining > ZERO:
+                break
 
         if remaining > 0:
             if shelves and not suitable_shelves:

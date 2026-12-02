@@ -68,11 +68,12 @@ class ProductBase(BaseModel):
     )
 
     units_per_package: int | None = Field(
-    default=None,
-    strict=True,
-    gt=0,
-    description="Кількість одиниць товару в упаковці",
+        default=None,
+        strict=True,
+        gt=0,
+        description="Кількість одиниць товару в упаковці",
     )
+
     @field_validator("sku_code", "name")
     @classmethod
     def strip_text(cls, value: str) -> str:
@@ -114,10 +115,10 @@ class ProductUpdate(BaseModel):
     weight: Decimal | None = Field(None, gt=0, max_digits=10, decimal_places=3)
     min_stock_level: Decimal | None = Field(None, ge=0, max_digits=8, decimal_places=2)
     units_per_package: int | None = Field(
-    default=None,
-    strict=True,
-    gt=0,
-    description="Кількість одиниць товару в упаковці",
+        default=None,
+        strict=True,
+        gt=0,
+        description="Кількість одиниць товару в упаковці",
     )
 
     @field_validator("sku_code", "name")
