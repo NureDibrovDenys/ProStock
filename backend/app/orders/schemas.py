@@ -220,6 +220,8 @@ class LpnContainerResponse(BaseModel):
     shelf_id: int | None = None
     shelf_code: str | None = None
     rack_code: str | None = None
+    product_name: str
+    sku_code: str
     created_at: datetime
 
     model_config = ConfigDict(from_attributes=True)

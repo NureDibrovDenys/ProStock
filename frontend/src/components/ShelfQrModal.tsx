@@ -1,5 +1,10 @@
+import { Printer } from 'lucide-react';
+import { useState } from 'react';
+import { Button } from './Button';
+import { LabelPrinter } from './labels/LabelPrinter';
+import { shelfLabel } from './labels/labelData';
+import { QrLabel } from './labels/QrLabel';
 import { Modal } from './Modal';
-import { PrintLabelsButton, QrLabel } from './labels/LabelPrint';
 import styles from './ShelfQrModal.module.css';
 
 export type ShelfQrTarget = {
@@ -11,36 +16,37 @@ export type ShelfQrTarget = {
 
 type Props = {
   shelf: ShelfQrTarget;
-  warehouseName?: string;
   onClose: () => void;
 };
 
-/** QR полиці як зображення + друк етикетки. */
-export function ShelfQrModal({ shelf, warehouseName, onClose }: Props) {
-  const label = {
-    code: shelf.qr,
-    title: shelf.rackCode ? `${shelf.rackCode} · ${shelf.shelfCode}` : shelf.shelfCode,
-    lines: [warehouseName ? `Склад: ${warehouseName}` : 'Полиця складу', `QR: ${shelf.qr}`].filter(Boolean),
-  };
+/** QR полиці: збільшений попередній перегляд етикетки і друк. */
+export function ShelfQrModal({ shelf, onClose }: Props) {
+  const [printing, setPrinting] = useState(false);
+  const label = shelfLabel({ qr: shelf.qr, shelf_code: shelf.shelfCode }, shelf.rackCode);
 
   return (
     <Modal
       title={`QR полиці ${shelf.shelfCode}`}
-      subtitle="Етикетку можна надрукувати та наклеїти на полицю"
+      subtitle={`Стелаж ${shelf.rackCode}`}
       size="sm"
       onClose={onClose}
       footer={
         <>
-          <button type="button" className={styles.cancel} onClick={onClose}>
+          <Button variant="secondary" onClick={onClose}>
             Закрити
-          </button>
-          <PrintLabelsButton labels={[label]} buttonLabel="Друкувати етикетку" />
+          </Button>
+          <Button onClick={() => setPrinting(true)} disabled={printing}>
+            <Printer size={18} aria-hidden /> Друкувати етикетку
+          </Button>
         </>
       }
     >
       <div className={styles.preview}>
-        <QrLabel label={label} />
+        <QrLabel label={label} className={styles.label} />
       </div>
+      <p className={styles.hint}>Етикетка 58×40 мм. Комірник сканує QR, щоб підтвердити полицю під час розміщення.</p>
+
+      {printing && <LabelPrinter labels={[label]} onDone={() => setPrinting(false)} />}
     </Modal>
   );
 }

@@ -638,5 +638,7 @@ export interface LpnContainer {
   shelf_id: number | null;
   shelf_code: string | null;
   rack_code: string | null;
+  product_name: string;
+  sku_code: string;
   created_at: string;
 }

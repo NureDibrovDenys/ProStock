@@ -83,6 +83,10 @@ async def test_posting_creates_lpn_with_unique_qr(client: AsyncClient):
     assert all(item["shelf_code"] for item in containers)
     assert all(item["rack_code"] == "A" for item in containers)
 
+    # Етикетка показує, що в коробці: назву товару та SKU.
+    assert all(item["product_name"] == "Коробка" for item in containers)
+    assert all(item["sku_code"] for item in containers)
+
 
 async def test_lpn_list_is_empty_before_posting(client: AsyncClient):
     token = await login(client, ADMIN)

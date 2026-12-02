@@ -335,16 +335,17 @@ async def list_inbound_order_lpn_containers(
             LpnContainer.created_at,
             Shelf.code,
             Rack.code,
+            Product.name,
+            Product.sku_code,
         )
+        .join(
+            InboundOrderItem,
+            LpnContainer.inbound_order_item_id == InboundOrderItem.id,
+        )
+        .join(Product, InboundOrderItem.product_id == Product.id)
         .outerjoin(Shelf, LpnContainer.shelf_id == Shelf.id)
         .outerjoin(Rack, Shelf.rack_id == Rack.id)
-        .where(
-            LpnContainer.inbound_order_item_id.in_(
-                select(InboundOrderItem.id).where(
-                    InboundOrderItem.inbound_order_id == inbound_order_id
-                )
-            )
-        )
+        .where(InboundOrderItem.inbound_order_id == inbound_order_id)
         .order_by(LpnContainer.id)
     )
     rows = (await session.execute(stmt)).all()
@@ -357,6 +358,8 @@ async def list_inbound_order_lpn_containers(
             "created_at": row[4],
             "shelf_code": row[5],
             "rack_code": row[6],
+            "product_name": row[7],
+            "sku_code": row[8],
         }
         for row in rows
     ]

@@ -1,15 +1,20 @@
 .preview {
   display: flex;
   justify-content: center;
-  padding: 8px 0 4px;
+  padding: 16px;
+  background: var(--color-canvas);
+  border-radius: var(--radius-sm);
 }
 
-.cancel {
-  border: 1px solid var(--border, #dbdbdb);
-  background: transparent;
-  border-radius: 8px;
-  padding: 8px 14px;
-  font: inherit;
-  color: inherit;
-  cursor: pointer;
+/* Збільшуємо етикетку на екрані, щоб QR можна було відсканувати прямо з монітора. */
+.label {
+  zoom: 1.5;
+  border: 1px solid var(--color-border);
+  border-radius: 2px;
+}
+
+.hint {
+  margin-top: 12px;
+  font-size: 13px;
+  color: var(--color-muted);
 }

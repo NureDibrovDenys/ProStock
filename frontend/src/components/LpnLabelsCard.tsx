@@ -1,58 +1,84 @@
 import { useQuery } from '@tanstack/react-query';
-import { QrCode } from 'lucide-react';
-import { getInboundOrderLpnContainers } from '../api/orders';
-import { PrintLabelsButton, QrLabel, type LabelData } from './labels/LabelPrint';
+import { Loader, Printer } from 'lucide-react';
+import { QRCodeSVG } from 'qrcode.react';
+import { useState } from 'react';
+import { getInboundOrderLpnContainers, inboundNumber } from '../api/orders';
+import { formatNumber } from '../lib/format';
+import { Button } from './Button';
+import { LabelPrinter } from './labels/LabelPrinter';
+import { lpnLabel } from './labels/labelData';
 import styles from './LpnLabelsCard.module.css';
 
-/** Етикетки LPN, створені під час проведення прихідної накладної. */
+/**
+ * Блок «LPN-коди» на сторінці проведеної прихідної накладної: QR кожної коробки
+ * і друк етикеток сіткою на A4.
+ */
 export function LpnLabelsCard({ orderId }: { orderId: number }) {
-  const labelsQuery = useQuery({
-    queryKey: ['lpn-labels', orderId],
+  const [printing, setPrinting] = useState(false);
+
+  const query = useQuery({
+    queryKey: ['inbound-orders', orderId, 'lpn-containers'],
     queryFn: () => getInboundOrderLpnContainers(orderId),
   });
 
-  const containers = labelsQuery.data ?? [];
-  const labels: LabelData[] = containers.map((container) => ({
-    code: container.qr,
-    title: container.qr,
-    lines: [
-      container.rack_code && container.shelf_code
-        ? `Полиця: ${container.rack_code} · ${container.shelf_code}`
-        : 'Полицю не призначено',
-      container.quantity ? `Кількість: ${container.quantity} од.` : '',
-    ].filter(Boolean),
-  }));
-
   return (
-    <section className={styles.card} aria-label="Етикетки LPN">
-      <div className={styles.header}>
-        <h2 className={styles.title}>
-          <QrCode size={16} aria-hidden /> Етикетки LPN
-        </h2>
-        {containers.length > 0 && (
-          <PrintLabelsButton labels={labels} buttonLabel={`Друкувати ${containers.length} етикеток`} />
-        )}
-      </div>
+    <section className={styles.card} aria-label="LPN-коди">
+      <h2 className={styles.title}>LPN-коди</h2>
+      <p className={styles.caption}>Етикетки для коробок, прийнятих на склад.</p>
 
-      {labelsQuery.isPending && <p className={styles.muted}>Завантаження етикеток…</p>}
-      {labelsQuery.isError && <p className={styles.muted}>Не вдалося завантажити етикетки.</p>}
+      {query.isPending && (
+        <p className={styles.muted}>
+          <Loader size={14} className="spin" aria-hidden /> Завантаження…
+        </p>
+      )}
 
-      {labelsQuery.data && containers.length === 0 && (
+      {query.isError && (
+        <p className={styles.muted}>
+          Не вдалося завантажити LPN-коди.{' '}
+          <button type="button" className={styles.retry} onClick={() => query.refetch()}>
+            Повторити
+          </button>
+        </p>
+      )}
+
+      {query.isSuccess && query.data.length === 0 && (
         <p className={styles.muted}>
           Етикетки з'являться після проведення накладної: кожне розміщення отримує власний LPN-код.
         </p>
       )}
 
-      {containers.length > 0 && (
+      {query.isSuccess && query.data.length > 0 && (
         <>
-          <p className={styles.muted}>
-            Контейнерів: {containers.length}. Кожен QR унікальний і прив'язаний до полиці.
-          </p>
-          <div className={styles.preview}>
-            {labels.slice(0, 4).map((label) => (
-              <QrLabel key={label.code} label={label} />
+          <ul className={styles.grid}>
+            {query.data.map((lpn) => (
+              <li
+                key={lpn.lpn_container_id}
+                className={styles.tile}
+                title={[
+                  lpn.product_name,
+                  lpn.quantity !== null ? formatNumber(Number(lpn.quantity)) : null,
+                  lpn.shelf_code ? `полиця ${lpn.shelf_code}` : null,
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
+              >
+                <QRCodeSVG value={lpn.qr} level="M" marginSize={0} className={styles.qr} />
+                <span className={styles.code}>{lpn.qr}</span>
+              </li>
             ))}
-          </div>
+          </ul>
+
+          <Button variant="secondary" className={styles.print} onClick={() => setPrinting(true)} disabled={printing}>
+            <Printer size={16} aria-hidden /> Друкувати етикетки ({query.data.length})
+          </Button>
+
+          {printing && (
+            <LabelPrinter
+              labels={query.data.map((lpn) => lpnLabel(lpn, inboundNumber(orderId)))}
+              layout="sheet"
+              onDone={() => setPrinting(false)}
+            />
+          )}
         </>
       )}
     </section>
