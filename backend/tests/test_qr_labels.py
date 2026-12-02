@@ -32,12 +32,11 @@ BIG_SHELF = [{"code": "A-1", "width": "2", "length": "1", "height": "1", "max_we
 def _shelf(code: str) -> dict:
     return {"code": code, "width": 1.2, "length": 0.8, "height": 0.5, "max_weight": 150}
 
-async def _inbound_fixture(client: AsyncClient, token: str, units_per_package: int | None = 10) -> dict:
+async def _inbound_fixture(client: AsyncClient, token: str) -> dict:
     warehouse = await create_warehouse_with_shelves(BIG_SHELF)
     category_id = await create_category(client, token)
-    extra = {"units_per_package": units_per_package} if units_per_package else {}
     product_id = await create_product(
-        client, token, category_id, width=0.1, length=0.1, height=0.1, weight=0.5, **extra
+        client, token, category_id, width=0.1, length=0.1, height=0.1, weight=0.5
     )
     return {**warehouse, "product_id": product_id, "supplier_id": await create_supplier(client, token)}
 
@@ -121,29 +120,10 @@ async def test_same_rack_code_in_two_warehouses_gets_unique_shelf_qr(client: Asy
     assert second.json()["qr"] != first.json()["qr"]
 
 #lpn під час прихідної операції
-async def test_posting_creates_lpn_per_package_with_unique_codes(client: AsyncClient):
+# Тест поділу на коробки (units_per_package) повернеться разом із цією функцією.
+async def test_posting_to_one_shelf_creates_single_lpn(client: AsyncClient):
     token = await login(client, ADMIN)
-    fx = await _inbound_fixture(client, token, units_per_package=10)
-    order_id = await _create_inbound(client, token, fx, "25")
-
-    assert await _lpns(client, token, order_id) == []
-
-    await _post(client, token, order_id)
-    lpns = await _lpns(client, token, order_id)
-
-    assert sorted(Decimal(l["quantity"]) for l in lpns) == [Decimal("5"), Decimal("10"), Decimal("10")]
-    codes = [l["code"] for l in lpns]
-    assert all(LPN_RE.match(code) for code in codes), codes
-    assert len(set(codes)) == len(codes)
-    for lpn in lpns:
-        assert lpn["shelf_id"] in fx["shelf_ids"]
-        assert lpn["shelf_code"] == "A-1"
-        assert lpn["sku_code"] and lpn["product_name"]
-        assert lpn["package_type"] == "box"
-
-async def test_product_without_package_size_gets_single_lpn(client: AsyncClient):
-    token = await login(client, ADMIN)
-    fx = await _inbound_fixture(client, token, units_per_package=None)
+    fx = await _inbound_fixture(client, token)
     order_id = await _create_inbound(client, token, fx, "7")
     await _post(client, token, order_id)
 
@@ -160,9 +140,10 @@ async def test_lpn_codes_do_not_repeat_between_orders(client: AsyncClient):
     await _post(client, token, first)
     await _post(client, token, second)
 
-    codes_1 = {l["code"] for l in await _lpns(client, token, first)}
-    codes_2 = {l["code"] for l in await _lpns(client, token, second)}
+    codes_1 = {l["qr"] for l in await _lpns(client, token, first)}
+    codes_2 = {l["qr"] for l in await _lpns(client, token, second)}
     assert codes_1 and codes_2
+    assert all(LPN_RE.match(code) for code in codes_1 | codes_2), codes_1 | codes_2
     assert codes_1.isdisjoint(codes_2)
 
 
@@ -218,7 +199,7 @@ async def test_database_rejects_duplicate_lpn_code(client: AsyncClient):
     fx = await _inbound_fixture(client, token)
     order_id = await _create_inbound(client, token, fx, "10")
     await _post(client, token, order_id)
-    existing = (await _lpns(client, token, order_id))[0]["code"]
+    existing = (await _lpns(client, token, order_id))[0]["qr"]
 
     async with async_session_maker() as session:
         session.add(LpnContainer(warehouse_id=fx["warehouse_id"], qr=existing))
