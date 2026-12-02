@@ -13,7 +13,7 @@ from sqlalchemy.orm import selectinload
 from app.core.enums import ShelfStatus, InactiveReason
 from app.warehouses.models import Rack, Shelf, Warehouse, shelf_code_order
 from app.warehouses.schemas import ShelfCreate, ShelfUpdate, WarehouseCreate, WarehouseUpdate
-
+from app.warehouses.services.rack_shelves_service import _free_qr
 
 async def get_warehouse(session: AsyncSession, warehouse_id: int) -> Warehouse | None:
     """Повертає склад за id або None."""
@@ -169,7 +169,8 @@ async def create_shelf(
     if existing is not None:
         raise ValueError(f"Полиця з кодом '{data.code}' вже існує в стелажі '{rack.code}'")
 
-    qr = f"R{rack.code}-{data.code}"
+    taken = set((await session.scalars(select(Shelf.qr))).all())
+    qr = _free_qr(taken, rack.warehouse_id, rack.code, data.code)
     shelf = Shelf(
         rack_id=rack.id,
         code=data.code,
