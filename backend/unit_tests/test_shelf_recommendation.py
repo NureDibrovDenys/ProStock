@@ -27,6 +27,7 @@ def create_product(
     height="1",
     weight="10",
     units_per_package=None,
+    unit_of_measure="kg",
 ):
     return SimpleNamespace(
         id=product_id,
@@ -37,6 +38,7 @@ def create_product(
         height=Decimal(height),
         weight=Decimal(weight),
         units_per_package=units_per_package,
+        unit_of_measure=unit_of_measure,
     )
 
 def create_shelf(shelf_id, width="2", length="2", height="2", max_weight="100",
@@ -201,10 +203,60 @@ async def test_weight_limit_caps_quantity(monkeypatch):
         monkeypatch, [shelf], [product], [(1, Decimal("5"), "box")]
     )
 
-    # 100 кг / 30 кг = 3,33 шт. (крок кількості 0,01), а не 8 за об'ємом
+    # Ваговий товар: 100 / 30 = 3,33 (крок кількості 0,01), а не 8 за об'ємом
     assert [p.quantity for p in plan] == [Decimal("3.33")]
     assert shortages[0].unplaced == Decimal("1.67")
     assert "вантажопідйомності" in shortages[0].reason
+
+
+@pytest.mark.asyncio
+async def test_weight_limit_caps_countable_quantity_to_whole_units(monkeypatch):
+    product = create_product(weight="30", unit_of_measure="pcs")
+    shelf = create_shelf(1, max_weight="100")
+
+    shortages, plan, _, _ = await run_placement(
+        monkeypatch, [shelf], [product], [(1, Decimal("5"), "box")]
+    )
+
+    # 100 кг / 30 кг = 3,33 - але штуки не діляться: на полицю лягає 3 шт.
+    assert [p.quantity for p in plan] == [Decimal("3")]
+    assert shortages[0].unplaced == Decimal("2")
+    assert "вантажопідйомності" in shortages[0].reason
+
+
+@pytest.mark.asyncio
+async def test_countable_quantity_is_split_between_shelves_in_whole_units(monkeypatch):
+    product = create_product(weight="30", unit_of_measure="pcs")
+    shelves = [create_shelf(1, max_weight="100"), create_shelf(2, max_weight="100")]
+
+    shortages, plan, _, _ = await run_placement(
+        monkeypatch, shelves, [product], [(1, Decimal("6"), "box")]
+    )
+
+    assert sorted(p.quantity for p in plan) == [Decimal("3"), Decimal("3")]
+    assert shortages == []
+
+
+@pytest.mark.asyncio
+async def test_countable_remainder_that_fits_is_placed_as_is(monkeypatch):
+    # Дробову кількість штук у накладній не губимо: якщо вона влазить, кладемо всю.
+    product = create_product(weight="1", unit_of_measure="pcs")
+    shelf = create_shelf(1, max_weight="100")
+
+    shortages, plan, _, _ = await run_placement(
+        monkeypatch, [shelf], [product], [(1, Decimal("2.5"), "box")]
+    )
+
+    assert [p.quantity for p in plan] == [Decimal("2.5")]
+    assert shortages == []
+
+
+@pytest.mark.parametrize(
+    ("unit", "expected"),
+    [("pcs", "1"), ("box", "1"), ("pallet", "1"), ("kg", "0.01"), ("pound", "0.01"), ("other", "0.01")],
+)
+def test_quantity_step_depends_on_unit_of_measure(unit, expected):
+    assert service.quantity_step(create_product(unit_of_measure=unit)) == Decimal(expected)
 
 
 @pytest.mark.asyncio

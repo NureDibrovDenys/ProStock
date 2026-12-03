@@ -136,3 +136,13 @@ async def test_units_per_package_is_validated_and_updatable(client: AsyncClient)
     )
     assert updated.status_code == 200, updated.text
     assert updated.json()["units_per_package"] == 6
+
+
+async def test_countable_product_is_split_between_shelves_in_whole_units(client: AsyncClient):
+    """Штучний товар 0,5 кг, полиці по 4,3 кг: влазить по 8,6 шт, а кладемо по 8."""
+    token = await login(client, ADMIN)
+    shelves = [_shelf("A-1", "4.3"), _shelf("A-2", "4.3")]
+    posted, lpns = await _post_inbound(client, token, shelves, "16", None)
+
+    assert posted.status_code == 200, posted.text
+    assert _placed(lpns) == [("A-1", Decimal("8")), ("A-2", Decimal("8"))]

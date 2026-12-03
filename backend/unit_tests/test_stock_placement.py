@@ -15,6 +15,7 @@ def create_product(
     height="1",
     weight="10",
     units_per_package=None,
+    unit_of_measure="kg",
 ):
     return SimpleNamespace(
         id=product_id,
@@ -25,6 +26,7 @@ def create_product(
         height=Decimal(height),
         weight=Decimal(weight),
         units_per_package=units_per_package,
+        unit_of_measure=unit_of_measure,
     )
 
 
