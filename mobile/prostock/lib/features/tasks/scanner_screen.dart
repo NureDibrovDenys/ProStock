@@ -14,8 +14,10 @@ import 'tasks_repository.dart';
 /// Вкладка «Сканер»: камера з рамкою, станами
 /// «збігається / не збігається» і нижньою панеллю дій.
 ///
-/// Фази: сканування QR полиці поточного кроку, потім QR LPN-контейнера.
-/// На платформах без камери (десктоп) працюють демо-кнопки та ручне введення.
+/// Фази кроку: QR LPN-контейнера, потім QR цільової полиці, потім підтвердження.
+/// Обидва сканування перевіряє сервер і запам'ятовує, тож перерваний крок
+/// продовжується з потрібної фази. Без камери (десктоп) - ручне введення,
+/// у debug-збірці ще й демо-кнопки.
 class ScannerScreen extends StatefulWidget {
   const ScannerScreen({
     super.key,
@@ -32,9 +34,10 @@ class ScannerScreen extends StatefulWidget {
   State<ScannerScreen> createState() => _ScannerScreenState();
 }
 
-enum _Phase { shelf, lpn }
-
 enum _ScanState { idle, success, error }
+
+/// Демо-кнопки «правильний / інший QR» - лише для розробки.
+const _showDemoButtons = !kReleaseMode;
 
 const _dark = Color(0xFF262B1D);
 const _frameIdle = Color(0xFFF5F5F0);
@@ -48,18 +51,22 @@ class _ScannerScreenState extends State<ScannerScreen> {
   MobileScannerController? _camera;
 
   WarehouseTask? _task;
-  List<LpnContainer> _lpns = const [];
   bool _loading = true;
   String? _loadError;
 
-  _Phase _phase = _Phase.shelf;
   _ScanState _state = _ScanState.idle;
   bool _busy = false;
   bool _flash = false;
   String? _scanError;
   String _scannedQr = '';
+
+  /// Фаза, у якій сталася помилка (щоб показати, що саме не підтверджено).
+  StepPhase? _errorPhase;
   ScanResult? _shelfResult;
-  bool _stepDone = false;
+
+  /// Щойно підтверджений крок і чи лишилися ще кроки в завданні.
+  WarehouseTaskStep? _doneStep;
+  bool _taskCompleted = false;
 
   @override
   void initState() {
@@ -92,8 +99,17 @@ class _ScannerScreenState extends State<ScannerScreen> {
     super.dispose();
   }
 
+  bool get _stepDone => _doneStep != null;
+
+  /// Камера ловить код лише тоді, коли сканер чекає на LPN або полицю.
+  bool get _awaitingScan =>
+      _state == _ScanState.idle &&
+      !_busy &&
+      !_stepDone &&
+      (_phase == StepPhase.lpn || _phase == StepPhase.shelf);
+
   void _onDetect(BarcodeCapture capture) {
-    if (_state != _ScanState.idle || _busy || _stepDone) return;
+    if (!_awaitingScan) return;
     for (final barcode in capture.barcodes) {
       final value = barcode.rawValue;
       if (value != null && value.isNotEmpty) {
@@ -105,24 +121,48 @@ class _ScannerScreenState extends State<ScannerScreen> {
 
   WarehouseTaskStep? get _step => _task?.currentStep;
 
-  LpnContainer? get _expectedLpn {
-    final shelfId = _step?.targetShelfId;
-    if (shelfId == null) return null;
-    for (final lpn in _lpns) {
-      if (lpn.shelfId == shelfId) return lpn;
+  /// Фазу визначає сервер: що з LPN і полицею вже відскановано.
+  StepPhase get _phase => _step?.phase ?? StepPhase.done;
+
+  String get _shelfLabel {
+    final step = _step;
+    if (step == null) return '—';
+    final shelf = step.targetShelfCode ?? '—';
+    return step.targetRackCode == null ? shelf : '${step.targetRackCode} · $shelf';
+  }
+
+  String _expectedCodeFor(StepPhase phase) => switch (phase) {
+        StepPhase.lpn => _step?.lpnQr ?? '—',
+        _ => _shelfLabel,
+      };
+
+  String get _expectedCode => _expectedCodeFor(_phase);
+
+  String? get _expectedQr => switch (_phase) {
+        StepPhase.lpn => _step?.lpnQr,
+        StepPhase.shelf => _step?.targetShelfQr,
+        _ => null,
+      };
+
+  /// Активне завдання з невиконаним кроком: спершу те, що вже в роботі.
+  Future<WarehouseTask?> _findActiveTask() async {
+    final page = await widget.repository.queue();
+    final candidates = [
+      ...page.items.where((task) => task.status == TaskStatus.inProgress),
+      ...page.items.where(
+        (task) => task.status != TaskStatus.inProgress && !task.status.isFinished,
+      ),
+    ];
+    for (final candidate in candidates) {
+      if (candidate.totalSteps > 0 && candidate.completedSteps >= candidate.totalSteps) {
+        continue;
+      }
+      // У черзі кроків немає: беремо повне завдання
+      final task = await widget.repository.task(candidate.id);
+      if (task.currentStep != null) return task;
     }
     return null;
   }
-
-  String get _expectedCode => switch (_phase) {
-        _Phase.shelf => _step?.targetShelfCode ?? '—',
-        _Phase.lpn => _expectedLpn?.qr ?? '—',
-      };
-
-  String? get _expectedQr => switch (_phase) {
-        _Phase.shelf => _step?.targetShelfQr,
-        _Phase.lpn => _expectedLpn?.qr,
-      };
 
   Future<void> _load() async {
     setState(() {
@@ -130,41 +170,17 @@ class _ScannerScreenState extends State<ScannerScreen> {
       _loadError = null;
     });
     try {
-      final tasks = await widget.repository.queue();
-      if (!mounted) return;
-      WarehouseTask? active;
-      for (final task in tasks) {
-        if (task.status == TaskStatus.inProgress && task.currentStep != null) {
-          active = task;
-          break;
-        }
-      }
-      if (active == null) {
-        for (final task in tasks) {
-          if (!task.status.isFinished && task.currentStep != null) {
-            active = task;
-            break;
-          }
-        }
-      }
-      var lpns = const <LpnContainer>[];
-      if (active != null && active.inboundOrderId > 0) {
-        try {
-          lpns = await widget.repository.lpnContainers(active.inboundOrderId);
-        } on ApiException {
-          lpns = const [];
-        }
-      }
+      final active = await _findActiveTask();
       if (!mounted) return;
       setState(() {
         _task = active;
-        _lpns = lpns;
         _loading = false;
-        _phase = _Phase.shelf;
         _state = _ScanState.idle;
-        _stepDone = false;
+        _doneStep = null;
+        _taskCompleted = false;
         _shelfResult = null;
         _scanError = null;
+        _errorPhase = null;
       });
     } on ApiException catch (e) {
       if (!mounted) return;
@@ -179,15 +195,29 @@ class _ScannerScreenState extends State<ScannerScreen> {
     setState(() {
       _state = _ScanState.idle;
       _scanError = null;
+      _errorPhase = null;
       _scannedQr = '';
     });
   }
 
+  void _fail(String message, StepPhase phase) {
+    HapticFeedback.heavyImpact();
+    setState(() {
+      _scanError = message;
+      _errorPhase = phase;
+      _state = _ScanState.error;
+      _busy = false;
+    });
+  }
+
+  /// Сканування в поточній фазі: LPN або QR полиці. Перевіряє сервер.
   Future<void> _scan(String qr) async {
     final value = qr.trim();
     final task = _task;
     final step = _step;
+    final phase = _phase;
     if (value.isEmpty || task == null || step == null || _busy) return;
+    if (phase != StepPhase.lpn && phase != StepPhase.shelf) return;
 
     setState(() {
       _busy = true;
@@ -195,90 +225,66 @@ class _ScannerScreenState extends State<ScannerScreen> {
       _scanError = null;
     });
 
-    if (_phase == _Phase.shelf) {
-      if (value.toUpperCase().startsWith('LPN-')) {
-        HapticFeedback.heavyImpact();
+    try {
+      if (phase == StepPhase.lpn) {
+        final result = await widget.repository.acceptLpn(task.id, step.id, value);
+        if (!mounted) return;
+        HapticFeedback.mediumImpact();
         setState(() {
-          _scanError = 'Це QR-код контейнера. Спершу відскануйте QR полиці.';
-          _state = _ScanState.error;
+          _task = task.withStep(
+            step.copyWith(lpnAcceptedAt: result.acceptedAt, lpnStatus: result.lpnStatus),
+          );
+          _state = _ScanState.success;
           _busy = false;
         });
-        return;
-      }
-      try {
+      } else {
         final result = await widget.repository.scan(task.id, step.id, value);
         if (!mounted) return;
         HapticFeedback.mediumImpact();
         setState(() {
+          _task = task.withStep(step.copyWith(shelfConfirmedAt: DateTime.now()));
           _shelfResult = result;
           _state = _ScanState.success;
           _busy = false;
         });
-      } on ApiException catch (e) {
-        if (!mounted) return;
-        HapticFeedback.heavyImpact();
-        setState(() {
-          _scanError = e.message;
-          _state = _ScanState.error;
-          _busy = false;
-        });
       }
-      return;
-    }
-
-    final expected = _expectedLpn;
-    if (expected == null || value != expected.qr) {
-      HapticFeedback.heavyImpact();
-      setState(() {
-        _scanError = expected == null
-            ? 'Для цього кроку немає очікуваного контейнера.'
-            : 'Не збігається з очікуваним об\'єктом.';
-        _state = _ScanState.error;
-        _busy = false;
-      });
-      return;
-    }
-
-    try {
-      await widget.repository.completeStep(task.id, step.id);
-      if (!mounted) return;
-      HapticFeedback.mediumImpact();
-      setState(() {
-        _stepDone = true;
-        _state = _ScanState.success;
-        _busy = false;
-      });
     } on ApiException catch (e) {
       if (!mounted) return;
-      setState(() {
-        _scanError = e.message;
-        _state = _ScanState.error;
-        _busy = false;
-      });
+      _fail(e.message, phase);
     }
   }
 
-  Future<void> _confirmWithoutLpn() async {
+  /// Третя фаза: обидва сканування є, товар LPN зараховується на полицю.
+  Future<void> _confirmStep() async {
     final task = _task;
     final step = _step;
     if (task == null || step == null || _busy) return;
     setState(() => _busy = true);
     try {
-      await widget.repository.completeStep(task.id, step.id);
+      final updated = await widget.repository.completeStep(task.id, step.id);
       if (!mounted) return;
       HapticFeedback.mediumImpact();
       setState(() {
-        _stepDone = true;
+        _doneStep = step;
+        _taskCompleted = updated.currentStep == null;
+        _task = updated;
+        _state = _ScanState.success;
         _busy = false;
       });
     } on ApiException catch (e) {
       if (!mounted) return;
-      setState(() {
-        _scanError = e.message;
-        _state = _ScanState.error;
-        _busy = false;
-      });
+      _fail(e.message, StepPhase.confirm);
     }
+  }
+
+  /// Наступний крок того самого завдання.
+  void _nextStep() {
+    setState(() {
+      _doneStep = null;
+      _shelfResult = null;
+      _state = _ScanState.idle;
+      _scannedQr = '';
+    });
   }
 
   Future<void> _manualEntry() async {
@@ -291,7 +297,7 @@ class _ScannerScreenState extends State<ScannerScreen> {
           controller: controller,
           autofocus: true,
           decoration: InputDecoration(
-            labelText: _phase == _Phase.shelf ? 'QR-код полиці' : 'QR-код контейнера',
+            labelText: _phase == StepPhase.lpn ? 'QR-код LPN-контейнера' : 'QR-код полиці',
             hintText: _expectedCode,
           ),
           onSubmitted: (value) => Navigator.of(dialogContext).pop(value),
@@ -332,6 +338,8 @@ class _ScannerScreenState extends State<ScannerScreen> {
 
   @override
   Widget build(BuildContext context) {
+    // Після останнього кроку поточного кроку вже немає, але показуємо підсумок
+    final hasWork = _task != null && (_step != null || _stepDone);
     return Column(
       children: [
         Expanded(
@@ -344,13 +352,12 @@ class _ScannerScreenState extends State<ScannerScreen> {
                   )
                 : _loadError != null
                     ? _LoadError(message: _loadError!, onRetry: _load)
-                    : _task == null || _step == null
+                    : !hasWork
                         ? _NoActiveTask(onExit: widget.onExit)
                         : _buildScannerArea(),
           ),
         ),
-        if (!_loading && _loadError == null && _task != null && _step != null)
-          _buildSheet(),
+        if (!_loading && _loadError == null && hasWork) _buildSheet(),
       ],
     );
   }
@@ -369,7 +376,7 @@ class _ScannerScreenState extends State<ScannerScreen> {
               padding: const EdgeInsets.all(24),
               child: Text(
                 'Камера недоступна: ${error.errorCode.name}. '
-                'Скористайтеся демо-кнопками або ручним введенням.',
+                'Введіть код вручну.',
                 textAlign: TextAlign.center,
                 style: const TextStyle(color: _frameIdle),
               ),
@@ -393,10 +400,11 @@ class _ScannerScreenState extends State<ScannerScreen> {
       _ScanState.error => 'Не збігається',
     };
     final pillText = _stepDone
-        ? 'Крок підтверджено'
+        ? 'Товар на полиці'
         : switch (_phase) {
-            _Phase.shelf => 'Скануємо: полиця $_expectedCode',
-            _Phase.lpn => 'Скануємо: контейнер $_expectedCode',
+            StepPhase.lpn => 'Крок 1/3 · LPN $_expectedCode',
+            StepPhase.shelf => 'Крок 2/3 · полиця $_expectedCode',
+            StepPhase.confirm || StepPhase.done => 'Крок 3/3 · підтвердження',
           };
 
     return Column(
@@ -521,18 +529,35 @@ class _ScannerScreenState extends State<ScannerScreen> {
               ),
             ),
             const SizedBox(height: 14),
-            if (_stepDone) ..._doneSheet(),
-            if (!_stepDone && _state == _ScanState.idle) ..._idleSheet(),
-            if (!_stepDone && _state == _ScanState.success) ..._shelfOkSheet(),
-            if (!_stepDone && _state == _ScanState.error) ..._errorSheet(),
+            if (_stepDone)
+              ..._doneSheet()
+            else if (_state == _ScanState.error)
+              ..._errorSheet()
+            else if (_phase == StepPhase.confirm)
+              ..._confirmSheet()
+            else if (_phase == StepPhase.shelf && _state == _ScanState.success)
+              ..._lpnOkSheet()
+            else
+              ..._idleSheet(),
           ],
         ),
       ),
     );
   }
 
+  /// Що в контейнері: товар і кількість кроку.
+  Widget _stepSummary() {
+    final step = _step;
+    if (step == null) return const SizedBox.shrink();
+    return Text(
+      '${step.productName} · ${step.plannedQuantity} од.',
+      style: const TextStyle(color: AppColors.muted, fontSize: 12),
+    );
+  }
+
   List<Widget> _idleSheet() {
     final demoQr = _expectedQr;
+    final isLpn = _phase == StepPhase.lpn;
     return [
       Row(
         children: [
@@ -544,45 +569,50 @@ class _ScannerScreenState extends State<ScannerScreen> {
               borderRadius: BorderRadius.circular(10),
             ),
             child: Icon(
-              _phase == _Phase.shelf ? Icons.location_on_outlined : Icons.inventory_2_outlined,
+              isLpn ? Icons.inventory_2_outlined : Icons.location_on_outlined,
               color: AppColors.primary,
             ),
           ),
           const SizedBox(width: 12),
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                'Що очікуємо',
-                style: TextStyle(color: AppColors.muted, fontSize: 12),
-              ),
-              Text(
-                _expectedCode,
-                style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
-              ),
-            ],
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  isLpn ? 'Відскануйте LPN контейнера' : 'Відскануйте QR полиці',
+                  style: const TextStyle(color: AppColors.muted, fontSize: 12),
+                ),
+                Text(
+                  _expectedCode,
+                  style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+                ),
+                _stepSummary(),
+              ],
+            ),
           ),
         ],
       ),
       const SizedBox(height: 12),
-      Row(
-        children: [
-          Expanded(
-            child: _DemoButton(
-              label: 'Демо: правильний QR',
-              onTap: demoQr == null || _busy ? null : () => _scan(demoQr),
+      if (_showDemoButtons) ...[
+        Row(
+          children: [
+            Expanded(
+              child: _DemoButton(
+                label: 'Демо: правильний QR',
+                onTap: demoQr == null || _busy ? null : () => _scan(demoQr),
+              ),
             ),
-          ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: _DemoButton(
-              label: 'Демо: інший QR',
-              onTap: _busy ? null : () => _scan('DEMO-ІНШИЙ-QR'),
+            const SizedBox(width: 8),
+            Expanded(
+              child: _DemoButton(
+                label: 'Демо: інший QR',
+                onTap: _busy ? null : () => _scan('DEMO-ІНШИЙ-QR'),
+              ),
             ),
-          ),
-        ],
-      ),
-      const SizedBox(height: 8),
+          ],
+        ),
+        const SizedBox(height: 8),
+      ],
       OutlinedButton.icon(
         onPressed: _busy ? null : _manualEntry,
         icon: const Icon(Icons.keyboard, size: 18),
@@ -591,51 +621,71 @@ class _ScannerScreenState extends State<ScannerScreen> {
     ];
   }
 
-  List<Widget> _shelfOkSheet() {
+  /// LPN прийнято: несіть контейнер на цільову полицю.
+  List<Widget> _lpnOkSheet() {
+    return [
+      _SheetBanner(
+        title: 'Контейнер прийнято',
+        subtitle: '${_step?.lpnQr ?? ''} · несіть на полицю $_shelfLabel',
+        isError: false,
+      ),
+      const SizedBox(height: 8),
+      _stepSummary(),
+      const SizedBox(height: 12),
+      FilledButton.icon(
+        onPressed: _busy ? null : _reset,
+        icon: const Icon(Icons.photo_camera, size: 18),
+        label: const Text('Сканувати полицю'),
+      ),
+    ];
+  }
+
+  /// Обидва сканування є: лишилося підтвердити крок.
+  List<Widget> _confirmSheet() {
     final result = _shelfResult;
-    final hasLpn = _expectedLpn != null;
     return [
       _SheetBanner(
         title: 'Полицю підтверджено',
         subtitle: result == null
-            ? 'QR $_expectedCode'
-            : 'QR ${result.shelfCode} · стелаж ${result.rackCode}',
+            ? 'Полиця $_shelfLabel'
+            : 'Полиця ${result.rackCode} · ${result.shelfCode}',
         isError: false,
       ),
+      const SizedBox(height: 8),
+      _stepSummary(),
       const SizedBox(height: 12),
       FilledButton.icon(
-        onPressed: _busy
-            ? null
-            : hasLpn
-                ? () => setState(() {
-                      _phase = _Phase.lpn;
-                      _state = _ScanState.idle;
-                      _scannedQr = '';
-                    })
-                : _confirmWithoutLpn,
-        icon: Icon(hasLpn ? Icons.photo_camera : Icons.check, size: 18),
-        label: Text(hasLpn ? 'Сканувати LPN' : 'Підтвердити крок'),
+        onPressed: _busy ? null : _confirmStep,
+        icon: const Icon(Icons.check, size: 18),
+        label: const Text('Підтвердити крок'),
       ),
     ];
   }
 
   List<Widget> _errorSheet() {
-    final isShelf = _phase == _Phase.shelf;
+    final phase = _errorPhase ?? _phase;
+    final title = switch (phase) {
+      StepPhase.lpn => 'Контейнер не прийнято',
+      StepPhase.shelf => 'Полицю не підтверджено',
+      _ => 'Крок не підтверджено',
+    };
     return [
       _SheetBanner(
-        title: isShelf ? 'Полицю не підтверджено' : 'Контейнер не підтверджено',
+        title: title,
         subtitle: _scanError ?? 'Не збігається з очікуваним об\'єктом',
         isError: true,
       ),
       const SizedBox(height: 12),
-      _ExpectedRow(label: 'Очікували', value: _expectedCode),
-      const SizedBox(height: 6),
-      _ExpectedRow(label: 'Відскановано', value: _scannedQr, isError: true),
-      const SizedBox(height: 12),
+      if (phase == StepPhase.lpn || phase == StepPhase.shelf) ...[
+        _ExpectedRow(label: 'Очікували', value: _expectedCodeFor(phase)),
+        const SizedBox(height: 6),
+        _ExpectedRow(label: 'Відскановано', value: _scannedQr, isError: true),
+        const SizedBox(height: 12),
+      ],
       FilledButton.icon(
         onPressed: _busy ? null : _reset,
         icon: const Icon(Icons.refresh, size: 18),
-        label: const Text('Сканувати ще раз'),
+        label: Text(phase == StepPhase.confirm ? 'Назад' : 'Сканувати ще раз'),
       ),
       const SizedBox(height: 8),
       OutlinedButton.icon(
@@ -651,12 +701,16 @@ class _ScannerScreenState extends State<ScannerScreen> {
   }
 
   List<Widget> _doneSheet() {
-    final lpn = _expectedLpn;
-    final result = _shelfResult;
+    final done = _doneStep!;
+    final shelf = done.targetRackCode == null
+        ? done.targetShelfCode ?? ''
+        : '${done.targetRackCode} · ${done.targetShelfCode ?? ''}';
     return [
       _SheetBanner(
-        title: lpn != null ? 'Контейнер підтверджено' : 'Крок підтверджено',
-        subtitle: 'Збігається з очікуваним об\'єктом',
+        title: _taskCompleted ? 'Завдання виконано' : 'Крок підтверджено',
+        subtitle: _taskCompleted
+            ? 'Усі контейнери на полицях'
+            : 'Товар зараховано на полицю',
         isError: false,
       ),
       const SizedBox(height: 12),
@@ -670,22 +724,29 @@ class _ScannerScreenState extends State<ScannerScreen> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              result?.shelfCode ?? _step?.targetShelfCode ?? '',
+              done.lpnQr ?? done.productName,
               style: const TextStyle(fontWeight: FontWeight.w700),
             ),
             const SizedBox(height: 2),
             Text(
-              'Стелаж ${result?.rackCode ?? lpn?.rackCode ?? ''} · полиця ${result?.shelfCode ?? _step?.targetShelfCode ?? ''}',
+              '${done.productName} · ${done.plannedQuantity} од. → $shelf',
               style: const TextStyle(color: AppColors.muted, fontSize: 12),
             ),
           ],
         ),
       ),
       const SizedBox(height: 12),
-      FilledButton(
-        onPressed: widget.onExit,
-        child: const Text('На головну'),
-      ),
+      if (_taskCompleted)
+        FilledButton(
+          onPressed: widget.onExit,
+          child: const Text('На головну'),
+        )
+      else
+        FilledButton.icon(
+          onPressed: _nextStep,
+          icon: const Icon(Icons.arrow_forward, size: 18),
+          label: const Text('Наступний крок'),
+        ),
     ];
   }
 }

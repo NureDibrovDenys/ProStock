@@ -9,8 +9,8 @@ import 'qr_scan_screen.dart';
 import 'task_models.dart';
 import 'tasks_repository.dart';
 
-/// Деталі завдання: поточний крок, список полиць стелажа, сканування QR,
-/// підтвердження кроку та звіт про проблему — за макетом.
+/// Деталі завдання: поточний крок, список полиць стелажа, сканування
+/// LPN і QR полиці, підтвердження кроку та звіт про проблему — за макетом.
 class TaskDetailScreen extends StatefulWidget {
   const TaskDetailScreen({
     super.key,
@@ -35,8 +35,8 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
   int _mismatches = 0;
   String? _problem;
 
-  List<LpnContainer> _lpns = const [];
   List<ShelfInfo> _shelves = const [];
+  String? _shelvesRack;
 
   @override
   void initState() {
@@ -54,47 +54,28 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
         _scan = null;
         _scanError = null;
       });
-      _loadExtras(task);
+      _loadShelves(task);
     } on ApiException catch (e) {
       if (!mounted) return;
       setState(() => _error = e.message);
     }
   }
 
-  Future<void> _loadExtras(WarehouseTask task) async {
-    final step = task.currentStep;
+  /// Полиці стелажа поточного кроку (перечитуємо, коли змінюється стелаж).
+  Future<void> _loadShelves(WarehouseTask task) async {
+    final rack = task.currentStep?.targetRackCode;
+    if (rack == _shelvesRack) return;
+    _shelvesRack = rack;
     try {
-      final lpns = task.inboundOrderId > 0
-          ? await widget.repository.lpnContainers(task.inboundOrderId)
-          : const <LpnContainer>[];
-      final shelves =
-          step?.targetRackCode != null && task.warehouseId > 0
-              ? await widget.repository.rackShelves(
-                  task.warehouseId,
-                  step!.targetRackCode!,
-                )
-              : const <ShelfInfo>[];
+      final shelves = rack != null && task.warehouseId > 0
+          ? await widget.repository.rackShelves(task.warehouseId, rack)
+          : const <ShelfInfo>[];
       if (!mounted) return;
-      setState(() {
-        _lpns = lpns;
-        _shelves = shelves;
-      });
+      setState(() => _shelves = shelves);
     } on ApiException {
       if (!mounted) return;
-      setState(() {
-        _lpns = const [];
-        _shelves = const [];
-      });
+      setState(() => _shelves = const []);
     }
-  }
-
-  LpnContainer? get _currentLpn {
-    final shelfId = _task?.currentStep?.targetShelfId;
-    if (shelfId == null) return null;
-    for (final lpn in _lpns) {
-      if (lpn.shelfId == shelfId) return lpn;
-    }
-    return null;
   }
 
   Future<void> _run(Future<WarehouseTask> Function() action) async {
@@ -110,6 +91,7 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
         _scan = null;
         _scanError = null;
       });
+      _loadShelves(task);
     } on ApiException catch (e) {
       if (!mounted) return;
       setState(() => _error = e.message);
@@ -118,29 +100,24 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
     }
   }
 
-  Future<void> _scanQr(WarehouseTaskStep step) async {
+  /// Сканування в поточній фазі кроку: спершу LPN, потім QR полиці.
+  Future<void> _scanQr(WarehouseTask task, WarehouseTaskStep step) async {
+    final isLpn = step.phase == StepPhase.lpn;
+    final title = isLpn ? 'Сканування LPN' : 'Сканування полиці';
     final String? qr;
     if (!kIsWeb && (Platform.isAndroid || Platform.isIOS)) {
       qr = await Navigator.of(context).push<String>(
         MaterialPageRoute<String>(
           fullscreenDialog: true,
-          builder: (_) => const QrScanScreen(title: 'Сканування полиці'),
+          builder: (_) => QrScanScreen(title: title),
         ),
       );
     } else {
-      qr = await _manualQrDialog();
+      qr = await _manualQrDialog(isLpn: isLpn, hint: isLpn ? step.lpnQr : step.targetShelfCode);
     }
 
     final value = qr?.trim() ?? '';
     if (value.isEmpty || !mounted) return;
-
-    if (value.toUpperCase().startsWith('LPN-')) {
-      setState(() {
-        _scanError = 'Це QR-код контейнера. Спершу відскануйте QR полиці.';
-        _mismatches++;
-      });
-      return;
-    }
 
     setState(() {
       _busy = true;
@@ -148,9 +125,22 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
       _scanError = null;
     });
     try {
-      final result = await widget.repository.scan(widget.taskId, step.id, value);
-      if (!mounted) return;
-      setState(() => _scan = result);
+      if (isLpn) {
+        final result = await widget.repository.acceptLpn(task.id, step.id, value);
+        if (!mounted) return;
+        setState(() {
+          _task = task.withStep(
+            step.copyWith(lpnAcceptedAt: result.acceptedAt, lpnStatus: result.lpnStatus),
+          );
+        });
+      } else {
+        final result = await widget.repository.scan(task.id, step.id, value);
+        if (!mounted) return;
+        setState(() {
+          _task = task.withStep(step.copyWith(shelfConfirmedAt: DateTime.now()));
+          _scan = result;
+        });
+      }
     } on ApiException catch (e) {
       if (!mounted) return;
       setState(() {
@@ -162,25 +152,27 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
     }
   }
 
-  Future<String?> _manualQrDialog() async {
+  Future<String?> _manualQrDialog({required bool isLpn, String? hint}) async {
     final controller = TextEditingController();
     return showDialog<String>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        title: const Text('Сканування полиці'),
+        title: Text(isLpn ? 'Сканування LPN' : 'Сканування полиці'),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Text(
-              'Наведіть камеру на QR-код полиці або введіть його вручну.',
+            Text(
+              isLpn
+                  ? 'Наведіть камеру на етикетку контейнера або введіть LPN вручну.'
+                  : 'Наведіть камеру на QR-код полиці або введіть його вручну.',
             ),
             const SizedBox(height: 12),
             TextField(
               controller: controller,
               autofocus: true,
-              decoration: const InputDecoration(
-                labelText: 'QR-код полиці',
-                hintText: 'R1-1',
+              decoration: InputDecoration(
+                labelText: isLpn ? 'LPN контейнера' : 'QR-код полиці',
+                hintText: hint,
               ),
               onSubmitted: (value) => Navigator.of(dialogContext).pop(value),
             ),
@@ -337,18 +329,13 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
                   ),
                   const SizedBox(height: 16),
                 ],
-                if (current != null)
-                  _CurrentStepCard(
-                    step: current,
-                    lpn: _currentLpn,
-                    confirmed: _scan != null,
-                  ),
+                if (current != null) _CurrentStepCard(step: current),
                 if (_shelves.isNotEmpty && current != null) ...[
                   const SizedBox(height: 12),
                   _ShelfListCard(
                     shelves: _shelves,
                     targetShelfId: current.targetShelfId,
-                    confirmed: _scan != null,
+                    confirmed: current.shelfConfirmedAt != null,
                   ),
                 ],
                 if (_scan != null) ...[
@@ -377,14 +364,21 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
                 ],
                 const SizedBox(height: 16),
                 if (current != null) ...[
+                  if (current.phase == StepPhase.lpn ||
+                      current.phase == StepPhase.shelf) ...[
+                    FilledButton.icon(
+                      onPressed: _busy ? null : () => _scanQr(task, current),
+                      icon: const Icon(Icons.photo_camera),
+                      label: Text(
+                        current.phase == StepPhase.lpn
+                            ? 'Сканувати LPN'
+                            : 'Сканувати полицю',
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                  ],
                   FilledButton.icon(
-                    onPressed: _busy ? null : () => _scanQr(current),
-                    icon: const Icon(Icons.photo_camera),
-                    label: const Text('Сканувати QR'),
-                  ),
-                  const SizedBox(height: 8),
-                  FilledButton.icon(
-                    onPressed: _busy || _scan == null
+                    onPressed: _busy || current.phase != StepPhase.confirm
                         ? null
                         : () => _run(
                               () => widget.repository
@@ -520,21 +514,16 @@ class _DetailHeader extends StatelessWidget {
 
 /// Картка поточного кроку: звідки/куди, товар і кількість.
 class _CurrentStepCard extends StatelessWidget {
-  const _CurrentStepCard({
-    required this.step,
-    required this.lpn,
-    required this.confirmed,
-  });
+  const _CurrentStepCard({required this.step});
 
   final WarehouseTaskStep step;
-  final LpnContainer? lpn;
-  final bool confirmed;
 
   @override
   Widget build(BuildContext context) {
     final shelfCode = step.targetShelfCode ?? '—';
-    final title = lpn != null
-        ? 'Перенесіть контейнер ${lpn!.qr} на полицю $shelfCode'
+    final lpnQr = step.lpnQr;
+    final title = lpnQr != null
+        ? 'Перенесіть контейнер $lpnQr на полицю $shelfCode'
         : 'Розмістіть ${step.productName} на полицю $shelfCode';
 
     return Container(
@@ -603,19 +592,55 @@ class _CurrentStepCard extends StatelessWidget {
             '${step.plannedQuantity} од.${step.packageType.isNotEmpty ? ' · ${step.packageType}' : ''}',
             style: const TextStyle(color: AppColors.muted, fontSize: 12),
           ),
-          if (confirmed) ...[
-            const SizedBox(height: 8),
-            const Row(
-              children: [
-                Icon(Icons.check_circle, size: 16, color: AppColors.success),
-                SizedBox(width: 6),
-                Text(
-                  'Полицю підтверджено скануванням',
-                  style: TextStyle(color: AppColors.success, fontSize: 12),
-                ),
-              ],
+          const SizedBox(height: 10),
+          if (step.hasLpn)
+            _ScanCheck(
+              done: step.lpnAcceptedAt != null,
+              label: '1. LPN ${lpnQr ?? ''}',
+              doneLabel: 'LPN прийнято',
             ),
-          ],
+          _ScanCheck(
+            done: step.shelfConfirmedAt != null,
+            label: '${step.hasLpn ? '2. ' : ''}Полиця $shelfCode',
+            doneLabel: 'Полицю підтверджено скануванням',
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Рядок «що відскановано» в картці кроку.
+class _ScanCheck extends StatelessWidget {
+  const _ScanCheck({
+    required this.done,
+    required this.label,
+    required this.doneLabel,
+  });
+
+  final bool done;
+  final String label;
+  final String doneLabel;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = done ? AppColors.success : AppColors.muted;
+    return Padding(
+      padding: const EdgeInsets.only(top: 4),
+      child: Row(
+        children: [
+          Icon(
+            done ? Icons.check_circle : Icons.radio_button_unchecked,
+            size: 16,
+            color: color,
+          ),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text(
+              done ? doneLabel : label,
+              style: TextStyle(color: color, fontSize: 12),
+            ),
+          ),
         ],
       ),
     );

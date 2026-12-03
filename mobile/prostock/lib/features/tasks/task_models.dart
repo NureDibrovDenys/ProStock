@@ -35,6 +35,15 @@ extension TaskStatusLabel on TaskStatus {
         TaskStatus.canceled => 'Скасовано',
       };
 
+  /// Значення статусу в API (`task_status`).
+  String get apiValue => switch (this) {
+        TaskStatus.queued => 'new',
+        TaskStatus.assigned => 'assigned',
+        TaskStatus.inProgress => 'in_progress',
+        TaskStatus.completed => 'completed',
+        TaskStatus.canceled => 'canceled',
+      };
+
   bool get isFinished => this == TaskStatus.completed || this == TaskStatus.canceled;
 }
 
@@ -46,7 +55,21 @@ TaskStepStatus parseStepStatus(String value) => switch (value) {
       _ => TaskStepStatus.pending,
     };
 
-/// Один крок розміщення: товар, кількість, цільова полиця.
+/// Де зараз LPN-контейнер кроку.
+enum LpnStatus { planned, received, stored, canceled }
+
+LpnStatus? parseLpnStatus(String? value) => switch (value) {
+      'planned' => LpnStatus.planned,
+      'received' => LpnStatus.received,
+      'stored' => LpnStatus.stored,
+      'canceled' => LpnStatus.canceled,
+      _ => null,
+    };
+
+/// Фаза кроку з LPN: спершу контейнер, потім полиця, потім підтвердження.
+enum StepPhase { lpn, shelf, confirm, done }
+
+/// Один крок розміщення: один LPN-контейнер, його товар, кількість і цільова полиця.
 class WarehouseTaskStep {
   const WarehouseTaskStep({
     required this.id,
@@ -61,6 +84,11 @@ class WarehouseTaskStep {
     this.targetShelfCode,
     this.targetShelfQr,
     this.targetRackCode,
+    this.lpnContainerId,
+    this.lpnQr,
+    this.lpnStatus,
+    this.lpnAcceptedAt,
+    this.shelfConfirmedAt,
   });
 
   factory WarehouseTaskStep.fromJson(Map<String, dynamic> json) {
@@ -77,6 +105,11 @@ class WarehouseTaskStep {
       targetShelfCode: json['target_shelf_code'] as String?,
       targetShelfQr: json['target_shelf_qr'] as String?,
       targetRackCode: json['target_rack_code'] as String?,
+      lpnContainerId: json['lpn_container_id'] as int?,
+      lpnQr: json['lpn_qr'] as String?,
+      lpnStatus: parseLpnStatus(json['lpn_status'] as String?),
+      lpnAcceptedAt: DateTime.tryParse(json['lpn_accepted_at'] as String? ?? ''),
+      shelfConfirmedAt: DateTime.tryParse(json['shelf_confirmed_at'] as String? ?? ''),
     );
   }
 
@@ -91,11 +124,56 @@ class WarehouseTaskStep {
   final String? targetShelfQr;
   final String? targetRackCode;
   final TaskStepStatus status;
+  final int? lpnContainerId;
+  final String? lpnQr;
+  final LpnStatus? lpnStatus;
+
+  /// Коли комірник відсканував LPN кроку.
+  final DateTime? lpnAcceptedAt;
+
+  /// Коли комірник відсканував QR цільової полиці.
+  final DateTime? shelfConfirmedAt;
 
   /// Порядок виконання, який порахував бекенд (ABC + відстань до входу).
   final int order;
 
   bool get isPending => status == TaskStepStatus.pending;
+
+  bool get hasLpn => lpnContainerId != null;
+
+  /// З якої фази продовжувати крок (стан зберігається на сервері).
+  StepPhase get phase {
+    if (!isPending) return StepPhase.done;
+    if (hasLpn && lpnAcceptedAt == null) return StepPhase.lpn;
+    if (shelfConfirmedAt == null) return StepPhase.shelf;
+    return StepPhase.confirm;
+  }
+
+  WarehouseTaskStep copyWith({
+    DateTime? lpnAcceptedAt,
+    DateTime? shelfConfirmedAt,
+    LpnStatus? lpnStatus,
+  }) {
+    return WarehouseTaskStep(
+      id: id,
+      productName: productName,
+      skuCode: skuCode,
+      plannedQuantity: plannedQuantity,
+      actualQuantity: actualQuantity,
+      targetShelfId: targetShelfId,
+      status: status,
+      order: order,
+      packageType: packageType,
+      targetShelfCode: targetShelfCode,
+      targetShelfQr: targetShelfQr,
+      targetRackCode: targetRackCode,
+      lpnContainerId: lpnContainerId,
+      lpnQr: lpnQr,
+      lpnStatus: lpnStatus ?? this.lpnStatus,
+      lpnAcceptedAt: lpnAcceptedAt ?? this.lpnAcceptedAt,
+      shelfConfirmedAt: shelfConfirmedAt ?? this.shelfConfirmedAt,
+    );
+  }
 }
 
 /// Завдання комірника з кроками.
@@ -112,6 +190,8 @@ class WarehouseTask {
     this.warehouseId = 0,
     this.startedAt,
     this.completedAt,
+    this.queueTotalSteps,
+    this.queueDoneSteps,
   });
 
   factory WarehouseTask.fromJson(Map<String, dynamic> json) {
@@ -121,6 +201,9 @@ class WarehouseTask {
       ..sort((a, b) => a.order.compareTo(b.order));
 
     return WarehouseTask(
+      // Черга (`GET /tasks`) віддає лише лічильники кроків, без самих кроків
+      queueTotalSteps: json['total_steps'] as int?,
+      queueDoneSteps: json['completed_steps'] as int?,
       id: json['task_id'] as int,
       invoiceNumber: json['invoice_number'] as String? ?? '',
       status: parseTaskStatus(json['task_status'] as String? ?? 'new'),
@@ -146,10 +229,36 @@ class WarehouseTask {
   final int warehouseId;
   final int priority;
   final List<WarehouseTaskStep> steps;
+  /// Лічильники з черги, де самих кроків немає.
+  final int? queueTotalSteps;
+  final int? queueDoneSteps;
 
-  int get completedSteps => steps.where((step) => !step.isPending).length;
+  int get totalSteps => steps.isNotEmpty ? steps.length : queueTotalSteps ?? 0;
 
-  double get progress => steps.isEmpty ? 0 : completedSteps / steps.length;
+  int get completedSteps => steps.isNotEmpty
+      ? steps.where((step) => step.status == TaskStepStatus.completed).length
+      : queueDoneSteps ?? 0;
+
+  double get progress => totalSteps == 0 ? 0 : completedSteps / totalSteps;
+
+  /// Те саме завдання з оновленим кроком (після сканування LPN чи полиці).
+  WarehouseTask withStep(WarehouseTaskStep updated) {
+    return WarehouseTask(
+      id: id,
+      invoiceNumber: invoiceNumber,
+      status: status == TaskStatus.queued || status == TaskStatus.assigned
+          ? TaskStatus.inProgress
+          : status,
+      priority: priority,
+      steps: [for (final step in steps) step.id == updated.id ? updated : step],
+      type: type,
+      createdAt: createdAt,
+      inboundOrderId: inboundOrderId,
+      warehouseId: warehouseId,
+      startedAt: startedAt,
+      completedAt: completedAt,
+    );
+  }
 
   /// Пріоритет 1–100 у вигляді 5 крапок, як у макеті.
   int get priorityDots =>
@@ -202,34 +311,48 @@ class ScanResult {
   final int? nextStepId;
 }
 
-/// LPN-контейнер прихідної накладної (етикетка для сканування).
-class LpnContainer {
-  const LpnContainer({
-    required this.id,
-    required this.qr,
-    required this.quantity,
-    required this.shelfId,
-    required this.shelfCode,
-    required this.rackCode,
+/// LPN прийнято (`POST /tasks/{id}/steps/{id}/lpn`): що в контейнері і куди нести.
+class LpnScanResult {
+  const LpnScanResult({
+    required this.stepId,
+    required this.lpnQr,
+    required this.lpnStatus,
+    required this.acceptedAt,
+    required this.productName,
+    required this.plannedQuantity,
+    this.targetShelfCode,
+    this.targetRackCode,
   });
 
-  factory LpnContainer.fromJson(Map<String, dynamic> json) {
-    return LpnContainer(
-      id: json['lpn_container_id'] as int,
-      qr: json['qr'] as String? ?? '',
-      quantity: json['quantity']?.toString() ?? '0',
-      shelfId: json['shelf_id'] as int?,
-      shelfCode: json['shelf_code'] as String? ?? '',
-      rackCode: json['rack_code'] as String? ?? '',
+  factory LpnScanResult.fromJson(Map<String, dynamic> json) {
+    return LpnScanResult(
+      stepId: json['step_id'] as int,
+      lpnQr: json['lpn_qr'] as String? ?? '',
+      lpnStatus: parseLpnStatus(json['lpn_status'] as String?) ?? LpnStatus.received,
+      acceptedAt: DateTime.tryParse(json['lpn_accepted_at'] as String? ?? '') ?? DateTime.now(),
+      productName: json['product_name'] as String? ?? '',
+      plannedQuantity: json['planned_quantity']?.toString() ?? '0',
+      targetShelfCode: json['target_shelf_code'] as String?,
+      targetRackCode: json['target_rack_code'] as String?,
     );
   }
 
-  final int id;
-  final String qr;
-  final String quantity;
-  final int? shelfId;
-  final String shelfCode;
-  final String rackCode;
+  final int stepId;
+  final String lpnQr;
+  final LpnStatus lpnStatus;
+  final DateTime acceptedAt;
+  final String productName;
+  final String plannedQuantity;
+  final String? targetShelfCode;
+  final String? targetRackCode;
+}
+
+/// Сторінка черги завдань.
+class TaskPage {
+  const TaskPage({required this.items, required this.total});
+
+  final List<WarehouseTask> items;
+  final int total;
 }
 
 /// Полиця стелажа з заповненістю (для списку біля цілі).
