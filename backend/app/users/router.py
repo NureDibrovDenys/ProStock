@@ -302,12 +302,12 @@ async def get_user(
         ...,
         gt=0,
         description="Unique user identifier",
-        example={
+        examples=[{
             "default": {
                 "summary": "User ID",
                 "value": 1
             }
-        },
+        }],
     ),
     _: dict = Depends(get_current_admin_user),
     session: AsyncSession = Depends(get_async_session),
@@ -352,12 +352,12 @@ async def update_user(
         ...,
         gt=0,
         description="Unique user identifier",
-        example={
+        examples=[{
             "default": {
                 "summary": "User ID",
                 "value": 1
             }
-        },
+        }],
     ),
     payload: UserUpdatePayload = ...,
     current_user: dict = Depends(get_current_user),
@@ -499,12 +499,12 @@ async def delete_user(
         ...,
         gt=0,
         description="Unique user identifier",
-        example={
+        examples=[{
             "default": {
                 "summary": "User ID",
                 "value": 1
             }
-        },
+        }],
     ),
     _: dict = Depends(get_current_admin_user),
     current_user: dict = Depends(get_current_user),
