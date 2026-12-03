@@ -289,7 +289,8 @@ function InboundOrderForm({ order, products }: { order: InboundOrder | null; pro
       const shelves = new Set((result.placements ?? []).map((p) => p.shelf_id)).size;
       toast.success(
         `Накладну ${inboundNumber(result.order_id)} проведено` +
-          (shelves ? ` - товар розміщено на ${shelves} ${plural(shelves, ['полиці', 'полицях', 'полицях'])}` : ''),
+          (shelves ? ` - місце зарезервовано на ${shelves} ${plural(shelves, ['полиці', 'полицях', 'полицях'])}` : '') +
+          '. Товар очікує розміщення: створіть завдання комірнику.',
       );
       navigate('/orders');
     },
@@ -437,9 +438,9 @@ function InboundOrderForm({ order, products }: { order: InboundOrder | null; pro
         </p>
       )}
 
-      {order && status === 'completed' && <OrderTaskPanel orderId={order.inbound_order_id} />}
+      {order && POSTED_STATUSES.includes(status) && <OrderTaskPanel orderId={order.inbound_order_id} />}
 
-      {order && status === 'completed' && <LpnLabelsCard orderId={order.inbound_order_id} />}
+      {order && POSTED_STATUSES.includes(status) && <LpnLabelsCard orderId={order.inbound_order_id} />}
 
       <div className={styles.layout}>
         <div className={styles.column}>
@@ -872,6 +873,9 @@ const TASK_STATUS_LABELS: Record<TaskStatus, string> = {
   canceled: 'скасовано',
 };
 
+/** Проведена накладна: є LPN-етикетки і (можливо) завдання комірника. */
+const POSTED_STATUSES: OrderStatus[] = ['in_progress', 'ready', 'completed'];
+
 const STEP_STATUS_LABELS: Record<WarehouseTask['steps'][number]['step_status'], string> = {
   pending: 'очікує',
   completed: 'виконано',
@@ -891,6 +895,9 @@ function OrderTaskPanel({ orderId }: { orderId: number }) {
     onSuccess: (task) => {
       queryClient.setQueryData(['order-task', orderId], task);
       void queryClient.invalidateQueries({ queryKey: ['tasks'] });
+      // Накладна переходить у «Сформовано завдання»
+      void queryClient.invalidateQueries({ queryKey: ['inbound-orders'] });
+      void queryClient.invalidateQueries({ queryKey: ['orders'] });
       toast.success('Завдання комірника створено');
     },
     onError: (error) => {

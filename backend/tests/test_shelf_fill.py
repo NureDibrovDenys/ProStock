@@ -17,6 +17,7 @@ from tests.utils import (
     create_warehouse_with_racks,
     create_warehouse_with_shelves,
     login,
+    post_and_put_away,
     unique,
 )
 
@@ -52,11 +53,7 @@ async def _stock_in(client: AsyncClient, token: str, fixture: dict, quantity: st
         },
     )
     assert response.status_code == 201, response.text
-    posted = await client.post(
-        f"{INBOUND}/{response.json()['inbound_order_id']}/post",
-        headers=auth(token),
-    )
-    assert posted.status_code == 200, posted.text
+    await post_and_put_away(client, token, response.json()["inbound_order_id"])
 
 async def _fixture(client: AsyncClient, token: str, racks: list[dict]) -> dict:
     warehouse = await create_warehouse_with_racks(racks)

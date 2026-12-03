@@ -15,6 +15,8 @@ from tests.utils import (
     create_supplier,
     create_warehouse_with_shelves,
     login,
+    post_and_put_away,
+    put_away_task,
     unique,
 )
 
@@ -245,10 +247,7 @@ async def test_stock_endpoint_reports_available_quantity(client: AsyncClient):
     fixture = await _fixture(client, token)
 
     inbound = await _create_inbound(client, token, fixture, quantity="100")
-    posted = await client.post(
-        f"{INBOUND}/{inbound['inbound_order_id']}/post", headers=auth(token)
-    )
-    assert posted.status_code == 200, posted.text
+    await post_and_put_away(client, token, inbound["inbound_order_id"])
 
     response = await client.get(
         STOCK,
@@ -266,9 +265,7 @@ async def test_outbound_availability_check(client: AsyncClient):
     fixture = await _fixture(client, token)
 
     inbound = await _create_inbound(client, token, fixture, quantity="40")
-    await client.post(
-        f"{INBOUND}/{inbound['inbound_order_id']}/post", headers=auth(token)
-    )
+    await post_and_put_away(client, token, inbound["inbound_order_id"])
 
     order = await _create_outbound(client, token, fixture, quantity="15")
     response = await client.get(
@@ -279,42 +276,44 @@ async def test_outbound_availability_check(client: AsyncClient):
     assert body["fits"] is True
     assert body["shortages"] == []
 
-async def test_post_inbound_places_stock_on_shelves(client: AsyncClient):
-    token = await login(client, ADMIN)
-    fixture = await _fixture(client, token)
-
-    inbound = await _create_inbound(client, token, fixture, quantity="100")
-    response = await client.post(
-        f"{INBOUND}/{inbound['inbound_order_id']}/post", headers=auth(token)
-    )
-    assert response.status_code == 200, response.text
-    body = response.json()
-    assert body["order_status"] == "completed"
-    assert body["order_type"] == "inbound"
-
-    fetched = await client.get(
-        f"{INBOUND}/{inbound['inbound_order_id']}", headers=auth(token)
-    )
-    assert fetched.json()["order_status"] == "completed"
-
+async def _used_volume(client: AsyncClient, token: str, fixture: dict) -> Decimal:
     shelves = await client.get(
         f"{API}/warehouses/{fixture['warehouse_id']}/racks/{fixture['rack_code']}/shelves",
         headers=auth(token),
     )
     assert shelves.status_code == 200, shelves.text
-    total_used = sum(
-        Decimal(str(shelf["used_volume_m3"])) for shelf in shelves.json()
-    )
-    assert total_used == Decimal("0.4")
+    return sum((Decimal(str(shelf["used_volume_m3"])) for shelf in shelves.json()), Decimal("0"))
+
+
+async def test_post_inbound_places_stock_on_shelves(client: AsyncClient):
+    """Проведення лише резервує місце; на полиці товар потрапляє після завдання комірника."""
+    token = await login(client, ADMIN)
+    fixture = await _fixture(client, token)
+
+    inbound = await _create_inbound(client, token, fixture, quantity="100")
+    url = f"{INBOUND}/{inbound['inbound_order_id']}"
+    response = await client.post(f"{url}/post", headers=auth(token))
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["order_status"] == "in_progress"
+    assert body["order_type"] == "inbound"
+    assert await _used_volume(client, token, fixture) == Decimal("0")
+
+    created = await client.post(f"{url}/tasks", headers=auth(token), json={})
+    assert created.status_code == 201, created.text
+    assert (await client.get(url, headers=auth(token))).json()["order_status"] == "ready"
+
+    await put_away_task(client, token, created.json())
+
+    assert (await client.get(url, headers=auth(token))).json()["order_status"] == "completed"
+    assert await _used_volume(client, token, fixture) == Decimal("0.4")
 
 async def test_post_outbound_decreases_stock(client: AsyncClient):
     token = await login(client, ADMIN)
     fixture = await _fixture(client, token)
 
     inbound = await _create_inbound(client, token, fixture, quantity="100")
-    await client.post(
-        f"{INBOUND}/{inbound['inbound_order_id']}/post", headers=auth(token)
-    )
+    await post_and_put_away(client, token, inbound["inbound_order_id"])
 
     order = await _create_outbound(client, token, fixture, quantity="30")
     response = await client.post(
@@ -359,9 +358,7 @@ async def test_post_outbound_with_partial_stock_reports_shortage(client: AsyncCl
     fixture = await _fixture(client, token)
 
     inbound = await _create_inbound(client, token, fixture, quantity="10")
-    await client.post(
-        f"{INBOUND}/{inbound['inbound_order_id']}/post", headers=auth(token)
-    )
+    await post_and_put_away(client, token, inbound["inbound_order_id"])
 
     order = await _create_outbound(client, token, fixture, quantity="25")
     response = await client.post(
@@ -385,9 +382,7 @@ async def test_post_exactly_available_quantity_succeeds(client: AsyncClient):
     fixture = await _fixture(client, token)
 
     inbound = await _create_inbound(client, token, fixture, quantity="12")
-    await client.post(
-        f"{INBOUND}/{inbound['inbound_order_id']}/post", headers=auth(token)
-    )
+    await post_and_put_away(client, token, inbound["inbound_order_id"])
 
     order = await _create_outbound(client, token, fixture, quantity="12")
     response = await client.post(

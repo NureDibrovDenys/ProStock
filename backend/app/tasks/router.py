@@ -11,7 +11,6 @@ from app.tasks.models import WarehouseTask
 from app.tasks.schemas import (
     PutawayTaskCreate,
     WarehouseTaskAssigneeResponse,
-    WarehouseTaskCompleteRequest,
     WarehouseTaskQueueItemResponse,
     WarehouseTaskQueueResponse,
     StepCompleteRequest,
@@ -120,6 +119,11 @@ def _task_to_response(task: WarehouseTask) -> WarehouseTaskResponse:
                 package_type=step.package_type,
                 step_status=step.step_status,
                 step_order=step.step_order,
+                lpn_container_id=step.lpn_container_id,
+                lpn_qr=step.lpn_container.qr if step.lpn_container else None,
+                lpn_status=step.lpn_container.status if step.lpn_container else None,
+                lpn_accepted_at=step.lpn_accepted_at,
+                shelf_confirmed_at=step.shelf_confirmed_at,
             )
             for step in task.steps
         ],
@@ -212,7 +216,6 @@ async def create_task_from_inbound_order(
     except (
         task_service.EmptyInboundOrderError,
         task_service.InvalidAssigneeError,
-        task_service.InvalidStepOverrideError,
     ) as e:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -350,61 +353,6 @@ async def get_task_details(
 
     _check_warehouse_access(current_user, task.warehouse_id)
     return _task_to_response(task)
-
-
-@warehouse_tasks_router.post(
-    "/{task_id}/complete",
-    response_model=WarehouseTaskResponse,
-    status_code=status.HTTP_200_OK,
-    summary="Complete a warehouse task and update shelf stock balances",
-    description=(
-        "Atomically validates step quantities and target shelves, locks affected "
-        "rows against concurrent updates, increments warehouse shelf stock balances, "
-        "and marks the task as completed."
-    ),
-)
-async def complete_task(
-    task_id: int = Path(
-        ..., gt=0,
-        description="Warehouse task ID"
-    ),
-    data: WarehouseTaskCompleteRequest = Body(
-        default_factory=WarehouseTaskCompleteRequest
-    ),
-    current_user: dict = Depends(require_warehouse_staff),
-    session: AsyncSession = Depends(get_async_session),
-) -> WarehouseTaskResponse:
-    user_id: int = _extract_user_id(current_user)
-
-    try:
-        completed_task: WarehouseTask = await task_service.complete_warehouse_task(
-            session=session,
-            task_id=task_id,
-            actor_user_id=user_id,
-            data=data,
-        )
-    except task_service.TaskNotFoundError as e:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=str(e),
-        ) from e
-    except task_service.TaskAccessDeniedError as e:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=str(e),
-        ) from e
-    except task_service.TaskInvalidStateError as e:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=str(e),
-        ) from e
-    except task_service.TaskCompletionValidationError as e:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=str(e),
-        ) from e
-
-    return _task_to_response(completed_task)
 
 
 tasks_router: APIRouter = APIRouter()

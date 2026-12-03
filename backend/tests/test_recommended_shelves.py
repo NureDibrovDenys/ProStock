@@ -19,6 +19,7 @@ from tests.utils import (
     create_supplier,
     create_warehouse_with_racks,
     login,
+    post_and_put_away,
     unique,
 )
 
@@ -104,10 +105,9 @@ async def test_plan_matches_actual_placement_on_posting(client: AsyncClient):
         },
     )
     assert order.status_code == 201, order.text
-    posted = await client.post(f"{INBOUND}/{order.json()['inbound_order_id']}/post", headers=auth(token))
-    assert posted.status_code == 200, posted.text
+    posted = await post_and_put_away(client, token, order.json()["inbound_order_id"])
 
-    assert _plan(posted.json()["placements"]) == _plan(plan["placements"])
+    assert _plan(posted["placements"]) == _plan(plan["placements"])
 
     # І це справді те, що лежить на полицях
     rack_a = (await client.get(f"{API}/warehouses/{fixture['warehouse_id']}/racks/A/shelves", headers=auth(token))).json()

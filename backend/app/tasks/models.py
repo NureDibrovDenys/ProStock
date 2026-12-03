@@ -151,11 +151,12 @@ class WarehouseTask(Base):
         ),
         # Захист від дублів на рівні БД (+ захист від race condition).
         # Дозволяє перестворити завдання лише якщо попереднє було скасовано.
+        # Enum зберігається назвою члена (CANCELED), а не значенням.
         Index(
             "unique_active_putaway_task_per_inbound_order",
             "inbound_order_id",
             unique=True,
-            postgresql_where=text("task_status != 'canceled'"),
+            postgresql_where=text("task_status != 'CANCELED'"),
         ),
     )
     

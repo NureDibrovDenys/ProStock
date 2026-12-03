@@ -18,6 +18,7 @@ from tests.utils import (
     create_supplier,
     create_warehouse_with_racks,
     login,
+    post_and_put_away,
     unique,
 )
 
@@ -52,8 +53,7 @@ async def _stock_in(client: AsyncClient, token: str, fixture: dict, quantity: st
         },
     )
     assert created.status_code == 201, created.text
-    posted = await client.post(f"{INBOUND}/{created.json()['inbound_order_id']}/post", headers=auth(token))
-    assert posted.status_code == 200, posted.text
+    await post_and_put_away(client, token, created.json()["inbound_order_id"])
 
 
 async def _available(client: AsyncClient, token: str, fixture: dict) -> Decimal:

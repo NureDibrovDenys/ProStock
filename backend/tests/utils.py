@@ -98,6 +98,39 @@ async def create_product(
     assert response.status_code == 201, response.text
     return response.json()["product_id"]
 
+async def put_away_task(client: AsyncClient, token: str, task: dict) -> dict:
+    """Проходить усі кроки завдання розміщення: скан QR полиці і підтвердження."""
+
+    started = await client.post(f"{API}/tasks/{task['task_id']}/start", headers=auth(token))
+    assert started.status_code == 200, started.text
+    task = started.json()
+    for step in task["steps"]:
+        if step["step_status"] != "pending":
+            continue
+        url = f"{API}/tasks/{task['task_id']}/steps/{step['step_id']}"
+        scanned = await client.post(f"{url}/scan", headers=auth(token), json={"qr": step["target_shelf_qr"]})
+        assert scanned.status_code == 200, scanned.text
+        completed = await client.post(f"{url}/complete", headers=auth(token), json={})
+        assert completed.status_code == 200, completed.text
+        task = completed.json()
+    return task
+
+
+async def post_and_put_away(client: AsyncClient, token: str, order_id: int) -> dict:
+    """Проводить прихідну накладну і розміщує її товар на полицях.
+
+    Проведення лише резервує місце; залишок з'являється, коли виконано
+    завдання комірника. Повертає відповідь проведення (план розміщення).
+    """
+
+    posted = await client.post(f"{API}/inbound-orders/{order_id}/post", headers=auth(token))
+    assert posted.status_code == 200, posted.text
+    created = await client.post(f"{API}/inbound-orders/{order_id}/tasks", headers=auth(token), json={})
+    assert created.status_code == 201, created.text
+    await put_away_task(client, token, created.json())
+    return posted.json()
+
+
 async def create_warehouse_with_shelves(
     shelves: list[dict] | None = None,
     *,

@@ -4,14 +4,21 @@ from datetime import datetime
 from decimal import Decimal
 from pydantic import BaseModel, Field, ConfigDict, field_validator
 
-from app.core.enums import OrderStatus, OrderType
+from app.core.enums import LpnStatus, OrderStatus, OrderType
+
+
+#: Статуси, які можна поставити накладній вручну; решту ставить система.
+MANUAL_ORDER_STATUSES: frozenset[OrderStatus] = frozenset({OrderStatus.DRAFT, OrderStatus.CANCELED})
 
 
 def _not_completed(value: OrderStatus | None) -> OrderStatus | None:
-    # «Завершено» означає, що товар уже рухався; поставити статус вручну - накладна без руху товару
-    if value == OrderStatus.COMPLETED:
+    # «В обробці», «Сформовано завдання» і «Завершено» відображають реальний рух
+    # товару (проведення, завдання, розміщення); виставлені вручну, вони б брехали
+    # і заблокували б проведення накладної.
+    if value is not None and value not in MANUAL_ORDER_STATUSES:
         raise ValueError(
-            "Статус «Завершено» встановлює лише проведення накладної (POST /{id}/post)"
+            f"Статус «{value.value}» встановлює система (проведення накладної, "
+            "створення і виконання завдання); вручну - лише «draft» або «canceled»"
         )
     return value
 
@@ -222,6 +229,7 @@ class LpnContainerResponse(BaseModel):
     rack_code: str | None = None
     product_name: str
     sku_code: str
+    status: LpnStatus
     created_at: datetime
 
     model_config = ConfigDict(from_attributes=True)

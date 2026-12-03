@@ -16,6 +16,7 @@ from tests.utils import (
     create_supplier,
     create_warehouse_with_shelves,
     login,
+    post_and_put_away,
     unique,
 )
 
@@ -130,10 +131,7 @@ async def _stock_level(client: AsyncClient, token: str, fixture: dict) -> Decima
 
 async def _stock_inbound(client: AsyncClient, token: str, fixture: dict, quantity: str) -> None:
     inbound = await _create_inbound(client, token, fixture, quantity=quantity)
-    response = await client.post(
-        f"{INBOUND}/{inbound['inbound_order_id']}/post", headers=auth(token)
-    )
-    assert response.status_code == 200, response.text
+    await post_and_put_away(client, token, inbound["inbound_order_id"])
 
 
 async def test_update_cannot_remove_all_lines(client: AsyncClient):

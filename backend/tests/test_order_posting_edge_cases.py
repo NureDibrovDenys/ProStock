@@ -19,6 +19,7 @@ from tests.utils import (
     create_supplier,
     create_warehouse_with_shelves,
     login,
+    post_and_put_away,
     unique,
 )
 
@@ -80,11 +81,11 @@ async def _available(client: AsyncClient, token: str, fixture: dict) -> Decimal:
 
 
 async def _posted_inbound(client: AsyncClient, token: str, fixture: dict, quantity: str) -> dict:
+    """Проведена і розміщена накладна: товар уже на полицях, статус «Завершено»."""
     created = await client.post(INBOUND, headers=auth(token), json=_inbound_body(fixture, quantity))
     assert created.status_code == 201, created.text
     order = created.json()
-    posted = await client.post(f"{INBOUND}/{order['inbound_order_id']}/post", headers=auth(token))
-    assert posted.status_code == 200, posted.text
+    await post_and_put_away(client, token, order["inbound_order_id"])
     return order
 
 
@@ -164,8 +165,7 @@ async def test_draft_inbound_items_can_be_edited(client: AsyncClient):
     assert Decimal(items[0]["quantity"]) == Decimal("25")
     assert items[0]["package_type"] == "pallet"
 
-    posted = await client.post(f"{url}/post", headers=auth(token))
-    assert posted.status_code == 200, posted.text
+    await post_and_put_away(client, token, created.json()["inbound_order_id"])
     assert await _available(client, token, fixture) == Decimal("25")
 
 

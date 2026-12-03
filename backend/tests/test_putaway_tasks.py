@@ -68,6 +68,7 @@ async def _fixture(client: AsyncClient, token: str, *, racks: int = 2) -> dict:
 
 
 async def _completed_inbound(client: AsyncClient, token: str, fixture: dict, quantity: str = "5") -> int:
+    """Проведена накладна: місце зарезервоване, товар чекає завдання комірника."""
     created = await client.post(
         INBOUND,
         headers=auth(token),
@@ -298,8 +299,10 @@ async def test_start_scan_and_complete_flow(client: AsyncClient):
     assert body["steps"][0]["step_status"] == "completed"
     assert Decimal(body["steps"][0]["actual_quantity"]) == Decimal("5.00")
 
-    # Проведення накладної вже змінило залишки; виконання завдання їх не дублює
-    assert await _available(client, admin_token, fixture) == stock_before
+    # Проведення лише резервує місце; на полицю товар потрапляє з підтвердженням кроку
+    assert await _available(client, admin_token, fixture) == stock_before + Decimal("5")
+    order = await client.get(f"{INBOUND}/{order_id}", headers=auth(admin_token))
+    assert order.json()["order_status"] == "completed"
 
 
 async def test_step_cannot_be_completed_without_scan(client: AsyncClient):

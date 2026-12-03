@@ -24,6 +24,7 @@ from tests.utils import (
     create_supplier,
     create_warehouse_with_racks,
     login,
+    put_away_task,
     unique,
 )
 
@@ -188,24 +189,28 @@ async def test_store_on_shelf_adds_stock_and_movement(client: AsyncClient):
     assert sorted(Decimal(str(m)) for m in movements) == [Decimal("3"), Decimal("4")]
 
 
-async def test_posting_marks_lpn_stored_for_now(client: AsyncClient):
-    """Поки проведення одразу кладе товар на полиці, його LPN - STORED.
+async def _lpn_statuses(client: AsyncClient, token: str, order: dict) -> list[str]:
+    response = await client.get(f"{INBOUND}/{order['inbound_order_id']}/lpn-containers", headers=auth(token))
+    assert response.status_code == 200, response.text
+    return [container["status"] for container in response.json()]
 
-    Зміниться, коли проведення лише резервуватиме місце (тоді - PLANNED).
-    """
+
+async def test_posting_creates_planned_lpn_that_becomes_stored(client: AsyncClient):
+    """Проведення: LPN «planned» і місце в резерві; після кроку комірника - «stored»."""
     token = await login(client, ADMIN)
     fixture = await _fixture(client, token)
     order = await _draft_order(client, token, fixture, "5")
+    order_id = order["inbound_order_id"]
 
-    posted = await client.post(f"{INBOUND}/{order['inbound_order_id']}/post", headers=auth(token))
+    posted = await client.post(f"{INBOUND}/{order_id}/post", headers=auth(token))
     assert posted.status_code == 200, posted.text
+    assert await _lpn_statuses(client, token, order) == ["planned"]
 
-    async with async_session_maker() as session:
-        statuses = (
-            await session.scalars(
-                select(LpnContainer.status).where(
-                    LpnContainer.inbound_order_item_id == order["items"][0]["item_id"]
-                )
-            )
-        ).all()
-    assert statuses == [LpnStatus.STORED]
+    task = await client.post(f"{INBOUND}/{order_id}/tasks", headers=auth(token), json={})
+    assert task.status_code == 201, task.text
+    await put_away_task(client, token, task.json())
+
+    assert await _lpn_statuses(client, token, order) == ["stored"]
+    # Резерв перетворився на залишок, а не додався до нього: полиця зайнята один раз
+    plan = await _plan(client, token, fixture, "1")
+    assert Decimal(str(plan["total_m3"])) - Decimal(str(plan["free_m3"])) == Decimal("0.25")

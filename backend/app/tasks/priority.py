@@ -64,6 +64,7 @@ class StepCandidate:
     product_id: int
     target_shelf_id: int | None
     planned_quantity: Decimal
+    lpn_container_id: int | None = None
 
 
 def _share(part: Decimal, whole: Decimal) -> Decimal:
@@ -259,7 +260,7 @@ async def order_steps(
         session, warehouse_id, shelf_ids
     )
 
-    def sort_key(step: StepCandidate) -> tuple[int, float, float, int]:
+    def sort_key(step: StepCandidate) -> tuple[int, float, float, int, int]:
         priority: ProductPriority = priorities[step.product_id]
         distance: float = (
             distances.get(step.target_shelf_id, float("inf"))
@@ -271,6 +272,7 @@ async def order_steps(
             distance,
             -float(step.planned_quantity),
             step.product_id,
+            step.lpn_container_id or 0,
         )
 
     return sorted(steps, key=sort_key)
