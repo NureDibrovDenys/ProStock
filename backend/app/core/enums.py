@@ -106,3 +106,16 @@ class TaskStepStatus(str, Enum):
     PENDING = "pending"
     COMPLETED = "completed"
     CANCELED = "canceled"
+
+
+class LpnStatus(str, Enum):
+    """Де зараз LPN-контейнер прихідної накладної."""
+
+    PLANNED = "planned"  # створений під час проведення, місце на полиці зарезервоване
+    RECEIVED = "received"  # комірник відсканував контейнер
+    STORED = "stored"  # стоїть на полиці, залишок зараховано
+    CANCELED = "canceled"  # накладну скасовано, резерв звільнено
+
+
+#: LPN у цих статусах ще не на полиці, але місце під них уже зайняте.
+LPN_RESERVING_STATUSES: tuple[LpnStatus, ...] = (LpnStatus.PLANNED, LpnStatus.RECEIVED)

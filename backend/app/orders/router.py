@@ -447,12 +447,8 @@ async def check_inbound_capacity(
         ) * quantity
         required_weight += Decimal(str(product.weight)) * quantity
 
-    # Пробне розміщення тим самим алгоритмом, що й проведення, потім відкат
-    plan: list[stock_service.ShelfPlacement] = []
-    shortages = await stock_service.place_incoming(
-        session, warehouse_id, parsed, order_id=None, placements=plan
-    )
-    await session.rollback()
+    # План тим самим алгоритмом, що й проведення, але без запису залишків
+    plan, shortages = await stock_service.plan_incoming(session, warehouse_id, parsed)
 
     return CapacityCheckResponse(
         fits=not shortages,

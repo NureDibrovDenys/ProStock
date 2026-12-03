@@ -6,7 +6,7 @@ from decimal import Decimal
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.enums import OrderStatus
+from app.core.enums import LpnStatus, OrderStatus
 from app.orders.models import InboundOrder, OutboundOrder
 from app.stock import service as stock_service
 
@@ -48,6 +48,8 @@ async def _create_lpn_containers(
             inbound_order_item_id=item.id,
             shelf_id=placement.shelf_id,
             quantity=placement.quantity,
+            # Поки проведення одразу кладе товар на полицю (до переходу на сканування).
+            status=LpnStatus.STORED,
         )
 
 

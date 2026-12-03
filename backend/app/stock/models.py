@@ -18,7 +18,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.db import Base
-from app.core.enums import StockMovementType
+from app.core.enums import LpnStatus, StockMovementType
 
 class StockItem(Base):
     
@@ -208,9 +208,17 @@ class LpnContainer(Base):
         nullable=True,
         index = True
     )
-    
+
+    status: Mapped[LpnStatus] = mapped_column(
+        Enum(LpnStatus, name="lpn_status", native_enum=False),
+        nullable=False,
+        default=LpnStatus.PLANNED,
+        server_default=LpnStatus.PLANNED.name,
+        index=True,
+    )
+
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), 
+        DateTime(timezone=True),
         nullable=False,
         server_default=func.now()
     )
