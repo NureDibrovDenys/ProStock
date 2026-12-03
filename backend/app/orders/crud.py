@@ -337,6 +337,7 @@ async def list_inbound_order_lpn_containers(
             Rack.code,
             Product.name,
             Product.sku_code,
+            LpnContainer.status,
         )
         .join(
             InboundOrderItem,
@@ -360,6 +361,7 @@ async def list_inbound_order_lpn_containers(
             "rack_code": row[6],
             "product_name": row[7],
             "sku_code": row[8],
+            "status": row[9],
         }
         for row in rows
     ]

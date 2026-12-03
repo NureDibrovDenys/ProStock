@@ -78,3 +78,26 @@
 .print {
   align-self: flex-start;
 }
+
+/* Де зараз контейнер: очікує / прийнято / на полиці / скасовано */
+.status {
+  padding: 1px 7px;
+  border-radius: var(--radius-md);
+  background: var(--color-neutral-bg);
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.status_received {
+  background: #f0eba8;
+}
+
+.status_stored {
+  background: var(--color-success-bg);
+  color: var(--color-success-text);
+}
+
+.status_canceled {
+  color: var(--color-muted);
+  text-decoration: line-through;
+}

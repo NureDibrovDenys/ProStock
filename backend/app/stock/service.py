@@ -10,7 +10,12 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.core.enums import StockMovementType, UnitOfMeasure
+from app.core.enums import (
+    LPN_RESERVING_STATUSES,
+    LpnStatus,
+    StockMovementType,
+    UnitOfMeasure,
+)
 from app.core.units import volume_m3
 from app.products.models import Product
 from app.stock.models import LpnContainer, StockItem, StockMovement
@@ -174,11 +179,39 @@ async def _active_shelves(session: AsyncSession, warehouse_id: int) -> list[Shel
     ).all()
     return [shelf for shelf in shelves if shelf.status == ShelfStatus.ACTIVE]
 
+async def _reserved_rows(
+    session: AsyncSession, warehouse_id: int, *, for_update: bool = False
+) -> list[tuple[int, Decimal, int]]:
+    """(shelf_id, quantity, product_id) LPN, які ще не на полиці, але місце під них зайняте."""
+
+    from app.orders.models import InboundOrderItem
+
+    stmt = (
+        select(
+            LpnContainer.shelf_id,
+            LpnContainer.quantity,
+            InboundOrderItem.product_id,
+        )
+        .join(
+            InboundOrderItem,
+            LpnContainer.inbound_order_item_id == InboundOrderItem.id,
+        )
+        .where(
+            LpnContainer.warehouse_id == warehouse_id,
+            LpnContainer.status.in_(LPN_RESERVING_STATUSES),
+            LpnContainer.shelf_id.is_not(None),
+            LpnContainer.quantity.is_not(None),
+        )
+    )
+    if for_update:
+        stmt = stmt.with_for_update(of=LpnContainer)
+    return [tuple(row) for row in (await session.execute(stmt)).all()]
+
+
 async def _used_capacity(
     session: AsyncSession, warehouse_id: int, *, for_update: bool = False
 ) -> dict[int, tuple[Decimal, Decimal]]:
-    
-    from app.products.models import Product
+    """Зайнятий об'єм і вага кожної полиці: залишки плюс резерв під LPN."""
 
     stmt = select(
         StockItem.shelf_id,
@@ -187,7 +220,8 @@ async def _used_capacity(
     ).where(StockItem.warehouse_id == warehouse_id)
     if for_update:
         stmt = stmt.with_for_update()
-    rows = (await session.execute(stmt)).all()
+    rows = [tuple(row) for row in (await session.execute(stmt)).all()]
+    rows += await _reserved_rows(session, warehouse_id, for_update=for_update)
     if not rows:
         return {}
 
@@ -285,26 +319,40 @@ def split_into_packages(
         remaining -= package_quantity
 
 
-async def place_incoming(
+@dataclass(frozen=True)
+class _PlannedTake:
+    """Одна частка партії, яку план кладе на конкретну полицю."""
+
+    shelf: Shelf
+    product_id: int
+    package_type: str
+    quantity: Decimal
+
+
+def _to_placement(take: _PlannedTake) -> ShelfPlacement:
+    return ShelfPlacement(
+        product_id=take.product_id,
+        package_type=take.package_type,
+        shelf_id=take.shelf.id,
+        shelf_code=take.shelf.code,
+        rack_code=take.shelf.rack.code,
+        quantity=take.quantity,
+    )
+
+
+async def _plan(
     session: AsyncSession,
     warehouse_id: int,
     items: list[tuple[int, Decimal, str]],
     *,
-    user_id: int | None = None,
-    order_id: int | None = None,
-    placements: list[ShelfPlacement] | None = None,
-) -> list[CapacityShortage]:
-    """placements - якщо передано, сюди дописується, що й на яку полицю покладено.
-    Так пробний план (перевірка вміщуваності) і проведення використовують один алгоритм."""
+    lock: bool,
+) -> tuple[list[_PlannedTake], list[CapacityShortage]]:
+    """Обирає полиці для партії з урахуванням залишків і резерву; нічого не записує."""
     shelves = await _active_shelves(session, warehouse_id)
-    used = await _used_capacity(session, warehouse_id, for_update=True)
+    used = await _used_capacity(session, warehouse_id, for_update=lock)
     products = await get_products(session, [item[0] for item in items])
 
-    existing = {
-        (item.shelf_id, item.product_id, item.package_type): item
-        for item in await get_stock_items(session, warehouse_id, for_update=True)
-    }
-
+    takes: list[_PlannedTake] = []
     shortages: list[CapacityShortage] = []
 
     ordered_items = sorted(
@@ -416,33 +464,12 @@ async def place_incoming(
                     ):
                         continue
 
-                key = (shelf.id, product_id, package_type)
-                stock_item = existing.get(key)
-
-                if stock_item is None:
-                    stock_item = StockItem(
+                takes.append(
+                    _PlannedTake(
+                        shelf=shelf,
                         product_id=product_id,
-                        shelf_id=shelf.id,
-                        warehouse_id=warehouse_id,
-                        quantity=take,
                         package_type=package_type,
-                    )
-                    session.add(stock_item)
-                    existing[key] = stock_item
-                else:
-                    stock_item.quantity = (
-                        Decimal(str(stock_item.quantity)) + take
-                    )
-
-                session.add(
-                    StockMovement(
-                        product_id=product_id,
-                        shelf_id=shelf.id,
-                        warehouse_id=warehouse_id,
                         quantity=take,
-                        movement_type=StockMovementType.INBOUND_ORDER,
-                        order_id=order_id,
-                        created_by_user_id=user_id,
                     )
                 )
 
@@ -454,18 +481,6 @@ async def place_incoming(
                 package_remaining -= take
                 remaining -= take
                 placed += take
-
-                if placements is not None:
-                    placements.append(
-                        ShelfPlacement(
-                            product_id=product_id,
-                            package_type=package_type,
-                            shelf_id=shelf.id,
-                            shelf_code=shelf.code,
-                            rack_code=shelf.rack.code,
-                            quantity=take,
-                        )
-                    )
 
             if package_remaining > ZERO:
                 break
@@ -492,6 +507,139 @@ async def place_incoming(
                     reason=reason,
                 )
             )
+
+    return takes, shortages
+
+
+async def plan_incoming(
+    session: AsyncSession,
+    warehouse_id: int,
+    items: list[tuple[int, Decimal, str]],
+    *,
+    lock: bool = False,
+) -> tuple[list[ShelfPlacement], list[CapacityShortage]]:
+    """План розміщення партії без запису залишків.
+
+    Той самий алгоритм використовують пробна перевірка вміщуваності і
+    проведення накладної. ``lock=True`` - під час проведення: блокує залишки
+    й резерв складу до кінця транзакції.
+    """
+    takes, shortages = await _plan(session, warehouse_id, items, lock=lock)
+    return [_to_placement(take) for take in takes], shortages
+
+
+def _put_on_shelf(
+    session: AsyncSession,
+    existing: dict[tuple[int, int, str], StockItem],
+    warehouse_id: int,
+    *,
+    product_id: int,
+    package_type: str,
+    shelf_id: int,
+    quantity: Decimal,
+    user_id: int | None,
+    order_id: int | None,
+) -> None:
+    """Додає кількість на полицю і пише рух приходу; ``existing`` - уже завантажені залишки."""
+
+    key = (shelf_id, product_id, package_type)
+    stock_item = existing.get(key)
+    if stock_item is None:
+        stock_item = StockItem(
+            product_id=product_id,
+            shelf_id=shelf_id,
+            warehouse_id=warehouse_id,
+            quantity=quantity,
+            package_type=package_type,
+        )
+        session.add(stock_item)
+        existing[key] = stock_item
+    else:
+        stock_item.quantity = Decimal(str(stock_item.quantity)) + quantity
+
+    session.add(
+        StockMovement(
+            product_id=product_id,
+            shelf_id=shelf_id,
+            warehouse_id=warehouse_id,
+            quantity=quantity,
+            movement_type=StockMovementType.INBOUND_ORDER,
+            order_id=order_id,
+            created_by_user_id=user_id,
+        )
+    )
+
+
+async def store_on_shelf(
+    session: AsyncSession,
+    warehouse_id: int,
+    *,
+    product_id: int,
+    package_type: str,
+    shelf_id: int,
+    quantity: Decimal,
+    user_id: int | None = None,
+    order_id: int | None = None,
+) -> None:
+    """Зараховує одну партію на полицю: так завершується крок розміщення LPN."""
+
+    stock_item = await session.scalar(
+        select(StockItem)
+        .where(
+            StockItem.shelf_id == shelf_id,
+            StockItem.product_id == product_id,
+            StockItem.package_type == package_type,
+        )
+        .with_for_update()
+    )
+    existing = {} if stock_item is None else {(shelf_id, product_id, package_type): stock_item}
+    _put_on_shelf(
+        session,
+        existing,
+        warehouse_id,
+        product_id=product_id,
+        package_type=package_type,
+        shelf_id=shelf_id,
+        quantity=quantity,
+        user_id=user_id,
+        order_id=order_id,
+    )
+    await session.flush()
+
+
+async def place_incoming(
+    session: AsyncSession,
+    warehouse_id: int,
+    items: list[tuple[int, Decimal, str]],
+    *,
+    user_id: int | None = None,
+    order_id: int | None = None,
+    placements: list[ShelfPlacement] | None = None,
+) -> list[CapacityShortage]:
+    """Планує розміщення партії і одразу кладе її на полиці.
+
+    placements - якщо передано, сюди дописується, що й на яку полицю покладено.
+    """
+    takes, shortages = await _plan(session, warehouse_id, items, lock=True)
+
+    existing = {
+        (item.shelf_id, item.product_id, item.package_type): item
+        for item in await get_stock_items(session, warehouse_id, for_update=True)
+    }
+    for take in takes:
+        _put_on_shelf(
+            session,
+            existing,
+            warehouse_id,
+            product_id=take.product_id,
+            package_type=take.package_type,
+            shelf_id=take.shelf.id,
+            quantity=take.quantity,
+            user_id=user_id,
+            order_id=order_id,
+        )
+        if placements is not None:
+            placements.append(_to_placement(take))
 
     await session.flush()
     return shortages
@@ -622,6 +770,7 @@ async def create_lpn_container(
     inbound_order_item_id: int | None = None,
     shelf_id: int | None = None,
     quantity: Decimal | None = None,
+    status: LpnStatus = LpnStatus.PLANNED,
 ) -> LpnContainer:
     """Створює LPN-контейнер (одиницю зберігання) з унікальним QR.
 
@@ -634,6 +783,7 @@ async def create_lpn_container(
         inbound_order_item_id=inbound_order_item_id,
         shelf_id=shelf_id,
         quantity=quantity,
+        status=status,
         qr=f"LPN-{uuid4().hex[:12].upper()}",
     )
 

@@ -15,7 +15,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 import app.users.models  # noqa: F401  (реєстрація User для mapper-ів SQLAlchemy)
-from app.core.enums import OrderStatus, ShelfStatus
+from app.core.enums import LpnStatus, OrderStatus, ShelfStatus
 from app.stock import service
 from app.orders import posting
 
@@ -593,13 +593,11 @@ def make_order(status=OrderStatus.DRAFT, items=None):
 def patch_posting(monkeypatch, *, shortages=None, plan=None, status=OrderStatus.DRAFT):
     monkeypatch.setattr(posting, "_lock_order_status", AsyncMock(return_value=status))
 
-    async def fake_place(session, warehouse_id, items, *, user_id=None, order_id=None, placements=None):
-        if placements is not None and plan:
-            placements.extend(plan)
-        return shortages or []
+    async def fake_plan(session, warehouse_id, items, *, lock=False):
+        return list(plan or []), list(shortages or [])
 
-    place = AsyncMock(side_effect=fake_place)
-    monkeypatch.setattr(posting.stock_service, "place_incoming", place)
+    place = AsyncMock(side_effect=fake_plan)
+    monkeypatch.setattr(posting.stock_service, "plan_incoming", place)
     create_lpn = AsyncMock()
     monkeypatch.setattr(posting.stock_service, "create_lpn_container", create_lpn)
     return place, create_lpn
@@ -613,7 +611,8 @@ def shelf_placement(shelf_id, quantity, product_id=1, package_type="box"):
 
 
 @pytest.mark.asyncio
-async def test_posting_calls_place_incoming_and_returns_actual_placements(monkeypatch):
+async def test_posting_reserves_plan_with_planned_lpns(monkeypatch):
+    """Проведення лише планує й резервує: товар на полицю ставить комірник."""
     plan = [shelf_placement(1, "3"), shelf_placement(2, "2")]
     place, create_lpn = patch_posting(monkeypatch, plan=plan)
     session = Mock(commit=AsyncMock())
@@ -624,13 +623,16 @@ async def test_posting_calls_place_incoming_and_returns_actual_placements(monkey
     place.assert_awaited_once()
     args, kwargs = place.await_args
     assert args[1] == 3 and args[2] == [(1, Decimal("5"), "box")]
-    assert kwargs["order_id"] == 1 and kwargs["user_id"] == 5
+    assert kwargs["lock"] is True
     assert result == plan
-    assert posted.order_status == OrderStatus.COMPLETED
+    assert posted.order_status == OrderStatus.IN_PROGRESS
     session.commit.assert_awaited_once()
-    # по одному LPN-контейнеру на кожну фактичну полицю
-    assert [(c.kwargs["shelf_id"], c.kwargs["quantity"]) for c in create_lpn.await_args_list] == [
-        (1, Decimal("3")), (2, Decimal("2")),
+    # по одному запланованому LPN-контейнеру на кожну полицю плану
+    assert [
+        (c.kwargs["shelf_id"], c.kwargs["quantity"], c.kwargs["status"])
+        for c in create_lpn.await_args_list
+    ] == [
+        (1, Decimal("3"), LpnStatus.PLANNED), (2, Decimal("2"), LpnStatus.PLANNED),
     ]
 
 

@@ -8,109 +8,212 @@ import 'package:prostock/features/tasks/task_models.dart';
 import 'package:prostock/features/tasks/task_queue_screen.dart';
 import 'package:prostock/features/tasks/tasks_repository.dart';
 
-WarehouseTask buildTask({
-  TaskStatus status = TaskStatus.inProgress,
-  TaskStepStatus firstStep = TaskStepStatus.pending,
+const _accepted = '2026-12-03T10:00:00Z';
+
+Map<String, dynamic> _stepJson({
+  required int id,
+  required String product,
+  required String lpn,
+  required String shelf,
+  required int order,
+  String status = 'pending',
+  bool lpnAccepted = false,
+  bool shelfConfirmed = false,
 }) {
-  return WarehouseTask.fromJson({
-    'task_id': 7,
-    'inbound_order_id': 1,
-    'invoice_number': 'INV-1',
-    'task_status': switch (status) {
-      TaskStatus.queued => 'new',
-      TaskStatus.assigned => 'assigned',
-      TaskStatus.inProgress => 'in_progress',
-      TaskStatus.completed => 'completed',
-      TaskStatus.canceled => 'canceled',
-    },
-    'priority': 1,
-    'steps': [
-      {
-        'step_id': 1,
-        'product_name': 'Коробка',
-        'sku_code': 'SKU-1',
-        'planned_quantity': '5.00',
-        'actual_quantity': '0.00',
-        'target_shelf_id': 3,
-        'target_shelf_code': 'R1-1',
-        'target_shelf_qr': 'QR-R1-1',
-        'step_status': firstStep == TaskStepStatus.completed ? 'completed' : 'pending',
-        'step_order': 0,
-      },
-      {
-        'step_id': 2,
-        'product_name': 'Пакет',
-        'sku_code': 'SKU-2',
-        'planned_quantity': '2.00',
-        'actual_quantity': '0.00',
-        'target_shelf_id': 4,
-        'step_status': 'pending',
-        'step_order': 1,
-      },
-    ],
-  });
+  return {
+    'step_id': id,
+    'product_name': product,
+    'sku_code': 'SKU-$id',
+    'planned_quantity': '5.00',
+    'actual_quantity': status == 'completed' ? '5.00' : '0.00',
+    'target_shelf_id': id + 2,
+    'target_shelf_code': shelf,
+    'target_shelf_qr': 'QR-$shelf',
+    'target_rack_code': 'R1',
+    'step_status': status,
+    'step_order': order,
+    'lpn_container_id': id,
+    'lpn_qr': lpn,
+    'lpn_status': status == 'completed'
+        ? 'stored'
+        : lpnAccepted
+            ? 'received'
+            : 'planned',
+    'lpn_accepted_at': lpnAccepted || status == 'completed' ? _accepted : null,
+    'shelf_confirmed_at': shelfConfirmed || status == 'completed' ? _accepted : null,
+  };
 }
 
-class FakeTasksApi implements TasksApi {
-  FakeTasksApi({WarehouseTask? task}) : _task = task ?? buildTask();
+/// Завдання з двома кроками: LPN-1 → R1-1, LPN-2 → R1-2.
+Map<String, dynamic> _taskJson({
+  String status = 'in_progress',
+  List<Map<String, dynamic>>? steps,
+}) {
+  return {
+    'task_id': 7,
+    'inbound_order_id': 1,
+    'warehouse_id': 1,
+    'invoice_number': 'INV-1',
+    'task_status': status,
+    'priority': 1,
+    'steps': steps ??
+        [
+          _stepJson(id: 1, product: 'Коробка', lpn: 'LPN-1', shelf: 'R1-1', order: 0),
+          _stepJson(id: 2, product: 'Пакет', lpn: 'LPN-2', shelf: 'R1-2', order: 1),
+        ],
+  };
+}
 
-  WarehouseTask _task;
-  bool failScan = false;
+WarehouseTask buildTask() => WarehouseTask.fromJson(_taskJson());
+
+/// Фейк API, що тримає стан кроків як сервер: LPN → полиця → підтвердження.
+class FakeTasksApi implements TasksApi {
+  FakeTasksApi({Map<String, dynamic>? task}) : _json = task ?? _taskJson();
+
+  final Map<String, dynamic> _json;
+  final List<List<TaskStatus>?> queueRequests = [];
+  int acceptCalls = 0;
   int scanCalls = 0;
 
+  List<Map<String, dynamic>> get _steps =>
+      (_json['steps'] as List).cast<Map<String, dynamic>>();
+
+  Map<String, dynamic> _step(int stepId) =>
+      _steps.firstWhere((step) => step['step_id'] == stepId);
+
+  WarehouseTask get _task => WarehouseTask.fromJson(_json);
+
   @override
-  Future<List<WarehouseTask>> queue() async => [_task];
+  Future<TaskPage> queue({
+    List<TaskStatus>? statuses,
+    int offset = 0,
+    int limit = kTaskPageSize,
+  }) async {
+    queueRequests.add(statuses);
+    // Як `GET /tasks`: лише лічильники, без кроків
+    final queueItem = {
+      ..._json,
+      'steps': <dynamic>[],
+      'total_steps': _steps.length,
+      'completed_steps': _steps.where((s) => s['step_status'] == 'completed').length,
+    };
+    return TaskPage(items: [WarehouseTask.fromJson(queueItem)], total: 1);
+  }
 
   @override
   Future<WarehouseTask> task(int taskId) async => _task;
 
   @override
-  Future<WarehouseTask> start(int taskId) async => _task;
+  Future<WarehouseTask> start(int taskId) async {
+    _json['task_status'] = 'in_progress';
+    return _task;
+  }
+
+  @override
+  Future<LpnScanResult> acceptLpn(int taskId, int stepId, String qr) async {
+    acceptCalls++;
+    final step = _step(stepId);
+    if (qr != step['lpn_qr']) {
+      throw ApiException(
+        'LPN не відповідає кроку: очікували ${step['lpn_qr']}, відскановано $qr',
+        statusCode: 409,
+      );
+    }
+    step['lpn_accepted_at'] = _accepted;
+    step['lpn_status'] = 'received';
+    return LpnScanResult.fromJson({
+      'step_id': stepId,
+      'lpn_qr': qr,
+      'lpn_status': 'received',
+      'lpn_accepted_at': _accepted,
+      'product_name': step['product_name'],
+      'planned_quantity': step['planned_quantity'],
+      'target_shelf_code': step['target_shelf_code'],
+      'target_rack_code': step['target_rack_code'],
+    });
+  }
 
   @override
   Future<ScanResult> scan(int taskId, int stepId, String qr) async {
     scanCalls++;
-    if (failScan) {
-      throw const ApiException(
-        'QR-код не відповідає цільовій полиці: очікували R1-1, відскановано R2-1',
+    final step = _step(stepId);
+    if (step['lpn_accepted_at'] == null) {
+      throw const ApiException('Спершу відскануйте LPN', statusCode: 409);
+    }
+    if (qr != step['target_shelf_qr'] && qr != step['target_shelf_code']) {
+      throw ApiException(
+        'QR-код не відповідає цільовій полиці: очікували ${step['target_shelf_code']}, відскановано $qr',
         statusCode: 409,
       );
     }
-    return const ScanResult(
-      shelfId: 3,
-      shelfCode: 'R1-1',
+    step['shelf_confirmed_at'] = _accepted;
+    return ScanResult(
+      shelfId: step['target_shelf_id'] as int,
+      shelfCode: step['target_shelf_code'] as String,
       rackCode: 'R1',
-      nextStepId: 2,
+      nextStepId: null,
     );
   }
 
   @override
   Future<WarehouseTask> completeStep(int taskId, int stepId) async {
-    _task = buildTask(status: TaskStatus.completed, firstStep: TaskStepStatus.completed);
+    final step = _step(stepId);
+    if (step['lpn_accepted_at'] == null || step['shelf_confirmed_at'] == null) {
+      throw const ApiException('Спершу відскануйте LPN', statusCode: 409);
+    }
+    step['step_status'] = 'completed';
+    step['lpn_status'] = 'stored';
+    if (_steps.every((s) => s['step_status'] == 'completed')) {
+      _json['task_status'] = 'completed';
+    }
     return _task;
   }
 
   @override
-  Future<List<LpnContainer>> lpnContainers(int orderId) async => const [
-        LpnContainer(
-          id: 1,
-          qr: 'LPN-1',
-          quantity: '5',
-          shelfId: 3,
-          shelfCode: 'R1-1',
-          rackCode: 'R1',
-        ),
-      ];
+  Future<List<ShelfInfo>> rackShelves(int warehouseId, String rackCode) async =>
+      const [];
+}
+
+Future<void> _settle(WidgetTester tester) async {
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 100));
+}
+
+Future<void> _enterCode(WidgetTester tester, String code) async {
+  await tester.enterText(find.byType(TextField), code);
+  await tester.tap(find.text('Перевірити'));
+  await tester.pumpAndSettle();
 }
 
 void main() {
+  // ── Моделі ────────────────────────────────────────────────────────────────
+
+  test('фаза кроку береться з сервера: LPN → полиця → підтвердження', () {
+    WarehouseTaskStep step({bool lpn = false, bool shelf = false, String status = 'pending'}) =>
+        WarehouseTaskStep.fromJson(_stepJson(
+          id: 1,
+          product: 'Коробка',
+          lpn: 'LPN-1',
+          shelf: 'R1-1',
+          order: 0,
+          status: status,
+          lpnAccepted: lpn,
+          shelfConfirmed: shelf,
+        ));
+
+    expect(step().phase, StepPhase.lpn);
+    expect(step(lpn: true).phase, StepPhase.shelf);
+    expect(step(lpn: true, shelf: true).phase, StepPhase.confirm);
+    expect(step(status: 'completed').phase, StepPhase.done);
+    expect(step().lpnQr, 'LPN-1');
+    expect(step().lpnStatus, LpnStatus.planned);
+  });
+
+  // ── Черга ─────────────────────────────────────────────────────────────────
+
   testWidgets('картка черги показує накладну, статус і прогрес', (tester) async {
     await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: TaskCard(task: buildTask()),
-        ),
-      ),
+      MaterialApp(home: Scaffold(body: TaskCard(task: buildTask()))),
     );
 
     expect(find.text('Завдання #7 · Накладна INV-1'), findsOneWidget);
@@ -118,161 +221,247 @@ void main() {
     expect(find.text('0 з 2 кроків'), findsOneWidget);
   });
 
-  testWidgets('екран деталей показує кроки в порядку пріоритету', (tester) async {
-    final api = FakeTasksApi();
-
-    await tester.pumpWidget(
-      MaterialApp(
-        home: TaskDetailScreen(repository: api, taskId: 7),
-      ),
-    );
-    await tester.pumpAndSettle();
-
-    expect(find.text('1. Коробка'), findsOneWidget);
-    expect(find.text('2. Пакет'), findsOneWidget);
-    expect(find.text('0 / 2 кроків'), findsOneWidget);
-    expect(find.text('Поточний крок'), findsOneWidget);
-    expect(find.text('поточний'), findsOneWidget);
-  });
-
-  testWidgets('успішне сканування показує полицю і дозволяє підтвердити крок',
+  testWidgets('картка черги рахує кроки з лічильників, коли кроків немає',
       (tester) async {
-    final api = FakeTasksApi();
+    final queueItem = WarehouseTask.fromJson({
+      ..._taskJson(),
+      'steps': <dynamic>[],
+      'total_steps': 3,
+      'completed_steps': 1,
+    });
 
     await tester.pumpWidget(
-      MaterialApp(
-        home: TaskDetailScreen(repository: api, taskId: 7),
-      ),
-    );
-    await tester.pumpAndSettle();
-
-    await tester.tap(find.text('Сканувати QR'));
-    await tester.pumpAndSettle();
-
-    await tester.enterText(find.byType(TextField), 'R1-1');
-    await tester.tap(find.text('Перевірити'));
-    await tester.pumpAndSettle();
-
-    expect(find.text('Полиця R1 · R1-1 підтверджена'), findsOneWidget);
-    expect(api.scanCalls, 1);
-
-    await tester.tap(find.text('Підтвердити крок'));
-    await tester.pumpAndSettle();
-
-    expect(find.text('Завдання виконано. Усі кроки розміщення підтверджені.'),
-        findsOneWidget);
-  });
-
-  testWidgets('розбіжність QR показує помилку і не дає підтвердити крок',
-      (tester) async {
-    final api = FakeTasksApi()..failScan = true;
-
-    await tester.pumpWidget(
-      MaterialApp(
-        home: TaskDetailScreen(repository: api, taskId: 7),
-      ),
-    );
-    await tester.pumpAndSettle();
-
-    await tester.tap(find.text('Сканувати QR'));
-    await tester.pumpAndSettle();
-    await tester.enterText(find.byType(TextField), 'R2-1');
-    await tester.tap(find.text('Перевірити'));
-    await tester.pumpAndSettle();
-
-    expect(
-      find.textContaining('QR-код не відповідає цільовій полиці'),
-      findsOneWidget,
+      MaterialApp(home: Scaffold(body: TaskCard(task: queueItem))),
     );
 
-    final button = tester.widget<FilledButton>(
-      find.widgetWithText(FilledButton, 'Підтвердити крок'),
-    );
-    expect(button.onPressed, isNull);
+    expect(find.text('1 з 3 кроків'), findsOneWidget);
   });
 
   testWidgets('порожня черга показує підказку', (tester) async {
-    final api = _EmptyTasksApi();
-
     await tester.pumpWidget(
-      MaterialApp(home: Scaffold(body: TaskQueueScreen(repository: api))),
+      MaterialApp(home: Scaffold(body: TaskQueueScreen(repository: _EmptyTasksApi()))),
     );
     await tester.pumpAndSettle();
 
     expect(find.text('Черга порожня'), findsOneWidget);
   });
 
-  testWidgets('сканер: правильний QR підтверджує полицю і пропонує LPN',
+  testWidgets('фільтр «Виконано» запитує в сервера завершені завдання',
       (tester) async {
     final api = FakeTasksApi();
-
     await tester.pumpWidget(
-      MaterialApp(home: ScannerScreen(repository: api)),
+      MaterialApp(home: Scaffold(body: TaskQueueScreen(repository: api))),
     );
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 100));
+    await tester.pumpAndSettle();
 
-    expect(find.text('Скануємо: полиця R1-1'), findsOneWidget);
-    expect(find.text('Що очікуємо'), findsOneWidget);
+    await tester.tap(find.text('Виконано'));
+    await tester.pumpAndSettle();
 
-    await tester.tap(find.text('Демо: правильний QR'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 100));
-
-    expect(find.text('Полицю підтверджено'), findsOneWidget);
-    expect(find.text('Сканувати LPN'), findsOneWidget);
-    expect(api.scanCalls, 1);
+    expect(api.queueRequests.first, isNull);
+    expect(api.queueRequests.last, [TaskStatus.completed]);
   });
 
-  testWidgets('сканер: інший QR показує помилку з очікуваним кодом',
-      (tester) async {
-    final api = FakeTasksApi()..failScan = true;
+  // ── Деталі завдання ───────────────────────────────────────────────────────
 
+  testWidgets('екран деталей показує поточний крок з LPN і полицею', (tester) async {
     await tester.pumpWidget(
-      MaterialApp(home: ScannerScreen(repository: api)),
+      MaterialApp(home: TaskDetailScreen(repository: FakeTasksApi(), taskId: 7)),
     );
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 100));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Крок 1 з 2'), findsOneWidget);
+    expect(find.text('Перенесіть контейнер LPN-1 на полицю R1-1'), findsOneWidget);
+    expect(find.text('Сканувати LPN'), findsOneWidget);
+    expect(find.text('Сканувати полицю'), findsNothing);
+  });
+
+  testWidgets('деталі: LPN, потім полиця, потім підтвердження', (tester) async {
+    final api = FakeTasksApi();
+    await tester.pumpWidget(
+      MaterialApp(home: TaskDetailScreen(repository: api, taskId: 7)),
+    );
+    await tester.pumpAndSettle();
+
+    Finder confirm() => find.widgetWithText(FilledButton, 'Підтвердити крок');
+    expect(tester.widget<FilledButton>(confirm()).onPressed, isNull);
+
+    await tester.tap(find.text('Сканувати LPN'));
+    await tester.pumpAndSettle();
+    await _enterCode(tester, 'LPN-1');
+
+    expect(api.acceptCalls, 1);
+    expect(find.text('LPN прийнято'), findsOneWidget);
+    expect(find.text('Сканувати полицю'), findsOneWidget);
+    expect(tester.widget<FilledButton>(confirm()).onPressed, isNull);
+
+    await tester.tap(find.text('Сканувати полицю'));
+    await tester.pumpAndSettle();
+    await _enterCode(tester, 'R1-1');
+
+    expect(find.text('Полиця R1 · R1-1 підтверджена'), findsOneWidget);
+    expect(tester.widget<FilledButton>(confirm()).onPressed, isNotNull);
+
+    await tester.tap(confirm());
+    await tester.pumpAndSettle();
+
+    // Перший крок виконано - далі другий контейнер
+    expect(find.text('Перенесіть контейнер LPN-2 на полицю R1-2'), findsOneWidget);
+    expect(find.text('Сканувати LPN'), findsOneWidget);
+  });
+
+  testWidgets('деталі: чужий LPN показує помилку і не відкриває полицю',
+      (tester) async {
+    final api = FakeTasksApi();
+    await tester.pumpWidget(
+      MaterialApp(home: TaskDetailScreen(repository: api, taskId: 7)),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Сканувати LPN'));
+    await tester.pumpAndSettle();
+    await _enterCode(tester, 'LPN-2');
+
+    expect(find.textContaining('очікували LPN-1, відскановано LPN-2'), findsOneWidget);
+    expect(find.text('Сканувати LPN'), findsOneWidget);
+    expect(
+      tester.widget<FilledButton>(find.widgetWithText(FilledButton, 'Підтвердити крок')).onPressed,
+      isNull,
+    );
+  });
+
+  testWidgets('деталі: останній крок показує екран виконаного завдання',
+      (tester) async {
+    final api = FakeTasksApi(
+      task: _taskJson(steps: [
+        _stepJson(
+          id: 1,
+          product: 'Коробка',
+          lpn: 'LPN-1',
+          shelf: 'R1-1',
+          order: 0,
+          lpnAccepted: true,
+          shelfConfirmed: true,
+        ),
+      ]),
+    );
+    await tester.pumpWidget(
+      MaterialApp(home: TaskDetailScreen(repository: api, taskId: 7)),
+    );
+    await tester.pumpAndSettle();
+
+    // Обидва сканування вже були: продовжуємо з підтвердження
+    expect(find.text('Сканувати LPN'), findsNothing);
+    await tester.tap(find.widgetWithText(FilledButton, 'Підтвердити крок'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Завдання виконано'), findsOneWidget);
+  });
+
+  // ── Сканер ────────────────────────────────────────────────────────────────
+
+  testWidgets('сканер: LPN → полиця → підтвердження → наступний крок',
+      (tester) async {
+    final api = FakeTasksApi();
+    await tester.pumpWidget(MaterialApp(home: ScannerScreen(repository: api)));
+    await _settle(tester);
+
+    expect(find.text('Крок 1/3 · LPN LPN-1'), findsOneWidget);
+    expect(find.text('Відскануйте LPN контейнера'), findsOneWidget);
+
+    await tester.tap(find.text('Демо: правильний QR'));
+    await _settle(tester);
+
+    expect(find.text('Контейнер прийнято'), findsOneWidget);
+    expect(api.acceptCalls, 1);
+
+    await tester.tap(find.text('Сканувати полицю'));
+    await _settle(tester);
+
+    expect(find.text('Крок 2/3 · полиця R1 · R1-1'), findsOneWidget);
+
+    await tester.tap(find.text('Демо: правильний QR'));
+    await _settle(tester);
+
+    expect(find.text('Полицю підтверджено'), findsOneWidget);
+    expect(api.scanCalls, 1);
+
+    await tester.tap(find.text('Підтвердити крок'));
+    await _settle(tester);
+
+    expect(find.text('Крок підтверджено'), findsOneWidget);
+
+    await tester.tap(find.text('Наступний крок'));
+    await _settle(tester);
+
+    expect(find.text('Крок 1/3 · LPN LPN-2'), findsOneWidget);
+  });
+
+  testWidgets('сканер: інший LPN показує помилку з очікуваним кодом',
+      (tester) async {
+    await tester.pumpWidget(MaterialApp(home: ScannerScreen(repository: FakeTasksApi())));
+    await _settle(tester);
 
     await tester.tap(find.text('Демо: інший QR'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 100));
+    await _settle(tester);
 
-    expect(find.text('Полицю не підтверджено'), findsOneWidget);
+    expect(find.text('Контейнер не прийнято'), findsOneWidget);
     expect(find.text('Очікували'), findsOneWidget);
+    expect(find.text('LPN-1'), findsOneWidget);
     expect(find.text('Відскановано'), findsOneWidget);
     expect(find.text('Сканувати ще раз'), findsOneWidget);
   });
 
-  testWidgets('сканер: фаза LPN підтверджує контейнер і завершує крок',
-      (tester) async {
-    final api = FakeTasksApi();
-
-    await tester.pumpWidget(
-      MaterialApp(home: ScannerScreen(repository: api)),
+  testWidgets('сканер продовжує перерваний крок з полиці', (tester) async {
+    final api = FakeTasksApi(
+      task: _taskJson(steps: [
+        _stepJson(
+          id: 1,
+          product: 'Коробка',
+          lpn: 'LPN-1',
+          shelf: 'R1-1',
+          order: 0,
+          lpnAccepted: true,
+        ),
+      ]),
     );
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 100));
+    await tester.pumpWidget(MaterialApp(home: ScannerScreen(repository: api)));
+    await _settle(tester);
 
-    await tester.tap(find.text('Демо: правильний QR'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.text('Крок 2/3 · полиця R1 · R1-1'), findsOneWidget);
+    expect(find.text('Відскануйте QR полиці'), findsOneWidget);
+  });
 
-    await tester.tap(find.text('Сканувати LPN'));
-    await tester.pump();
+  testWidgets('сканер: останній крок завершує завдання', (tester) async {
+    final api = FakeTasksApi(
+      task: _taskJson(steps: [
+        _stepJson(
+          id: 1,
+          product: 'Коробка',
+          lpn: 'LPN-1',
+          shelf: 'R1-1',
+          order: 0,
+          lpnAccepted: true,
+          shelfConfirmed: true,
+        ),
+      ]),
+    );
+    await tester.pumpWidget(MaterialApp(home: ScannerScreen(repository: api)));
+    await _settle(tester);
 
-    expect(find.text('Скануємо: контейнер LPN-1'), findsOneWidget);
+    await tester.tap(find.text('Підтвердити крок'));
+    await _settle(tester);
 
-    await tester.tap(find.text('Демо: правильний QR'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 100));
-
-    expect(find.text('Контейнер підтверджено'), findsOneWidget);
+    expect(find.text('Завдання виконано'), findsOneWidget);
     expect(find.text('На головну'), findsOneWidget);
   });
 }
 
 class _EmptyTasksApi extends FakeTasksApi {
   @override
-  Future<List<WarehouseTask>> queue() async => const [];
+  Future<TaskPage> queue({
+    List<TaskStatus>? statuses,
+    int offset = 0,
+    int limit = kTaskPageSize,
+  }) async =>
+      const TaskPage(items: [], total: 0);
 }

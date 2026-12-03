@@ -2,7 +2,8 @@ import { useQuery } from '@tanstack/react-query';
 import { Loader, Printer } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import { useState } from 'react';
-import { getInboundOrderLpnContainers, inboundNumber } from '../api/orders';
+import { LPN_STATUS_LABELS, getInboundOrderLpnContainers, inboundNumber } from '../api/orders';
+import { cx } from '../lib/cx';
 import { formatNumber } from '../lib/format';
 import { Button } from './Button';
 import { LabelPrinter } from './labels/LabelPrinter';
@@ -64,6 +65,9 @@ export function LpnLabelsCard({ orderId }: { orderId: number }) {
               >
                 <QRCodeSVG value={lpn.qr} level="M" marginSize={0} className={styles.qr} />
                 <span className={styles.code}>{lpn.qr}</span>
+                <span className={cx(styles.status, styles[`status_${lpn.status}`])}>
+                  {LPN_STATUS_LABELS[lpn.status]}
+                </span>
               </li>
             ))}
           </ul>

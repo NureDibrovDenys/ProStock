@@ -6,7 +6,7 @@ from decimal import Decimal
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.enums import OrderStatus
+from app.core.enums import LpnStatus, OrderStatus
 from app.orders.models import InboundOrder, OutboundOrder
 from app.stock import service as stock_service
 
@@ -28,12 +28,16 @@ async def _lock_order_status(
         raise OrderCannotBePostedError(f"Накладну {order_id} не знайдено")
     return status
 
+class OrderCannotBeCanceledError(Exception):
+    pass
+
+
 async def _create_lpn_containers(
     session: AsyncSession,
     order: InboundOrder,
     placements: list[stock_service.ShelfPlacement],
 ) -> None:
-    """Кожне фактичне розміщення отримує LPN-контейнер з власним QR."""
+    """Кожна частка плану розміщення - LPN-контейнер з власним QR, що резервує місце на полиці."""
 
     items_by_key = {
         (item.product_id, item.package_type): item for item in order.items
@@ -48,6 +52,7 @@ async def _create_lpn_containers(
             inbound_order_item_id=item.id,
             shelf_id=placement.shelf_id,
             quantity=placement.quantity,
+            status=LpnStatus.PLANNED,
         )
 
 
@@ -64,7 +69,12 @@ async def post_inbound_order(
     user_id: int,
     placements: list[stock_service.ShelfPlacement] | None = None,
 ) -> InboundOrder:
-    """placements - якщо передано, сюди потрапить фактичне розміщення по полицях."""
+    """Проводить прихідну накладну: резервує місце на полицях і створює LPN.
+
+    Товар на полиці ще не зараховується - це робить комірник, підтверджуючи
+    крок розміщення (скан LPN, потім QR полиці). Накладна переходить у
+    «В обробці». placements - якщо передано, сюди потрапить план розміщення.
+    """
     status = await _lock_order_status(session, order.id, InboundOrder)
     _ensure_draft(status, order.invoice_number)
 
@@ -75,23 +85,90 @@ async def post_inbound_order(
     if not items:
         raise OrderCannotBePostedError("Накладна без позицій не може бути проведена")
 
-    actual_placements: list[stock_service.ShelfPlacement] = []
-    shortages = await stock_service.place_incoming(
-        session,
-        order.warehouse_id,
-        items,
-        user_id=user_id,
-        order_id=order.id,
-        placements=actual_placements,
+    plan, shortages = await stock_service.plan_incoming(
+        session, order.warehouse_id, items, lock=True
     )
     if shortages:
         raise stock_service.InsufficientCapacityError(shortages)
 
     if placements is not None:
-        placements.extend(actual_placements)
-    await _create_lpn_containers(session, order, actual_placements)
+        placements.extend(plan)
+    await _create_lpn_containers(session, order, plan)
 
-    order.order_status = OrderStatus.COMPLETED
+    order.order_status = OrderStatus.IN_PROGRESS
+    await session.commit()
+    return order
+
+
+async def cancel_posted_inbound_order(
+    session: AsyncSession,
+    order: InboundOrder,
+) -> InboundOrder:
+    """Скасовує проведену, але ще не розміщену накладну.
+
+    Завдання комірника скасовується, LPN - теж, резерв місця на полицях
+    звільняється. Якщо хоч один контейнер уже на полиці, скасувати не можна:
+    залишок уже зараховано.
+    """
+    from app.core.enums import TaskStatus, TaskStepStatus
+    from app.orders.models import InboundOrderItem
+    from app.stock.models import LpnContainer
+    from app.tasks.models import WarehouseTask, WarehouseTaskStep
+
+    status = await _lock_order_status(session, order.id, InboundOrder)
+    if status not in (OrderStatus.IN_PROGRESS, OrderStatus.READY):
+        raise OrderCannotBeCanceledError(
+            f"Накладна {order.invoice_number} у статусі «{status.value}» - "
+            "скасувати як проведену її не можна"
+        )
+
+    containers = list(
+        (
+            await session.scalars(
+                select(LpnContainer)
+                .join(InboundOrderItem, LpnContainer.inbound_order_item_id == InboundOrderItem.id)
+                .where(InboundOrderItem.inbound_order_id == order.id)
+                .with_for_update(of=LpnContainer)
+            )
+        ).all()
+    )
+    stored = [container.qr for container in containers if container.status == LpnStatus.STORED]
+    if stored:
+        raise OrderCannotBeCanceledError(
+            f"Накладну {order.invoice_number} не можна скасувати: "
+            f"контейнери {', '.join(stored)} уже розміщені на полицях"
+        )
+
+    for container in containers:
+        container.status = LpnStatus.CANCELED
+
+    tasks = list(
+        (
+            await session.scalars(
+                select(WarehouseTask)
+                .where(
+                    WarehouseTask.inbound_order_id == order.id,
+                    WarehouseTask.task_status != TaskStatus.CANCELED,
+                )
+                .with_for_update()
+            )
+        ).all()
+    )
+    for task in tasks:
+        task.task_status = TaskStatus.CANCELED
+    if tasks:
+        steps = (
+            await session.scalars(
+                select(WarehouseTaskStep).where(
+                    WarehouseTaskStep.warehouse_task_id.in_([task.id for task in tasks]),
+                    WarehouseTaskStep.step_status == TaskStepStatus.PENDING,
+                )
+            )
+        ).all()
+        for step in steps:
+            step.step_status = TaskStepStatus.CANCELED
+
+    order.order_status = OrderStatus.CANCELED
     await session.commit()
     return order
 

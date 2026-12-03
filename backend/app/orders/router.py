@@ -262,12 +262,30 @@ async def update_inbound_order(
         _check_warehouse_access(current_user, data.warehouse_id)
     _ensure_editable(order)
 
-    if data.model_dump(exclude_unset=True) == {}:
+    changes = data.model_dump(exclude_unset=True)
+    if changes == {}:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="At least one field must be provided for the update",
         )
-    
+
+    if order.order_status in (OrderStatus.IN_PROGRESS, OrderStatus.READY):
+        # Проведена накладна вже має LPN і резерв на полицях: правка позицій їх
+        # розсинхронізувала б. Дозволено тільки скасування.
+        if changes != {"order_status": OrderStatus.CANCELED}:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    f"Накладну {order.invoice_number} проведено і товар очікує розміщення - "
+                    "її можна лише скасувати"
+                ),
+            )
+        try:
+            canceled = await posting.cancel_posted_inbound_order(session, order)
+        except posting.OrderCannotBeCanceledError as e:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e)) from e
+        return _to_response(await crud.get_inbound_order(session, canceled.id))
+
     try:
         updated_order: InboundOrder = await crud.update_inbound_order(
             session, order, data
@@ -327,8 +345,9 @@ async def delete_inbound_order(
     response_model=PostOrderResult,
     summary="Провести прихідну накладну",
     description=(
-        "Приймає товар на склад: розміщує партії на полицях із вільним місцем "
-        "і переводить накладну у статус «Завершено». "
+        "Резервує місце на полицях під партії, створює LPN-контейнери і переводить "
+        "накладну у статус «В обробці». На полицю товар зараховується, коли комірник "
+        "підтверджує крок розміщення. "
         "Якщо місця не вистачає - 409 із переліком товарів, які не вдалося розмістити."
     ),
 )
@@ -447,12 +466,8 @@ async def check_inbound_capacity(
         ) * quantity
         required_weight += Decimal(str(product.weight)) * quantity
 
-    # Пробне розміщення тим самим алгоритмом, що й проведення, потім відкат
-    plan: list[stock_service.ShelfPlacement] = []
-    shortages = await stock_service.place_incoming(
-        session, warehouse_id, parsed, order_id=None, placements=plan
-    )
-    await session.rollback()
+    # План тим самим алгоритмом, що й проведення, але без запису залишків
+    plan, shortages = await stock_service.plan_incoming(session, warehouse_id, parsed)
 
     return CapacityCheckResponse(
         fits=not shortages,

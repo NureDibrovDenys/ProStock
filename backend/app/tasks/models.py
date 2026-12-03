@@ -151,11 +151,12 @@ class WarehouseTask(Base):
         ),
         # Захист від дублів на рівні БД (+ захист від race condition).
         # Дозволяє перестворити завдання лише якщо попереднє було скасовано.
+        # Enum зберігається назвою члена (CANCELED), а не значенням.
         Index(
             "unique_active_putaway_task_per_inbound_order",
             "inbound_order_id",
             unique=True,
-            postgresql_where=text("task_status != 'canceled'"),
+            postgresql_where=text("task_status != 'CANCELED'"),
         ),
     )
     
@@ -333,7 +334,30 @@ class WarehouseTaskStep(Base):
         default=0,
         server_default="0",
     )
-    
+    # Один крок - один LPN-контейнер: що саме комірник приймає і куди ставить.
+    lpn_container_id: Mapped[int | None] = mapped_column(
+        "lpn_container_id",
+        BigInteger,
+        ForeignKey(
+            "lpn_container.lpn_container_id",
+            ondelete="SET NULL",
+        ),
+        nullable=True,
+        index=True,
+    )
+    # Коли комірник відсканував LPN (прийняв контейнер).
+    lpn_accepted_at: Mapped[datetime | None] = mapped_column(
+        "lpn_accepted_at",
+        DateTime(timezone=True),
+        nullable=True,
+    )
+    # Коли комірник відсканував QR цільової полиці.
+    shelf_confirmed_at: Mapped[datetime | None] = mapped_column(
+        "shelf_confirmed_at",
+        DateTime(timezone=True),
+        nullable=True,
+    )
+
     task: Mapped["WarehouseTask"] = relationship(
         "WarehouseTask",
         back_populates="steps",
@@ -352,7 +376,12 @@ class WarehouseTaskStep(Base):
         foreign_keys=[target_shelf_id],
         lazy="selectin",
     )
-    
+    lpn_container: Mapped["LpnContainer | None"] = relationship(
+        "LpnContainer",
+        foreign_keys=[lpn_container_id],
+        lazy="selectin",
+    )
+
     __table_args__ = (
         CheckConstraint(
             "planned_quantity > 0",

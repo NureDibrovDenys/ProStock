@@ -92,10 +92,11 @@ def test_stale_recommendations_are_reset_when_order_changes():
     assert "setCapacity((prev) => (prev.state === 'idle' ? prev : { state: 'idle' }))" in page
 
 
-def test_form_reports_actual_shelves_after_posting():
+def test_form_reports_reserved_shelves_after_posting():
+    # Проведення лише резервує місце: товар лягає на полиці після сканування комірником
     page = read("pages/InboundOrderFormPage.tsx")
     assert "result.placements" in page
-    assert "товар розміщено на" in page
+    assert "місце зарезервовано на" in page
 
 
 def test_recommendation_styles_exist():

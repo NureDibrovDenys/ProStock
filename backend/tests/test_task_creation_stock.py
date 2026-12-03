@@ -1,4 +1,8 @@
-"""Створення завдання з проведеної накладної: відсутність дублів і коректний облік залишків."""
+"""Створення завдання з проведеної накладної: відсутність дублів і коректний облік залишків.
+
+Залишок з'являється лише після підтвердження кроку: проведення резервує місце,
+завдання лише описує, що й куди покласти.
+"""
 from __future__ import annotations
 
 import asyncio
@@ -106,14 +110,15 @@ async def test_parallel_requests_create_only_one_task(client: AsyncClient):
     assert await _task_count(order_id) == 1
 
 #облік залишків
-async def test_task_creation_does_not_change_stock(client: AsyncClient):
+async def test_posting_and_task_creation_do_not_add_stock(client: AsyncClient):
+    """Товар зараховується на полицю лише підтвердженням кроку, а не проведенням чи створенням завдання."""
     token = await login(client, ADMIN)
     fx = await _fixture(client, token)
     order_id = await _completed_inbound(client, token, fx, quantity="5")
-    assert await _available(client, token, fx) == Decimal("5")
+    assert await _available(client, token, fx) == Decimal("0")
 
     await _create_task(client, token, order_id)
-    assert await _available(client, token, fx) == Decimal("5")
+    assert await _available(client, token, fx) == Decimal("0")
 
 async def test_step_by_step_completion_does_not_double_stock(client: AsyncClient):
     admin = await login(client, ADMIN)
@@ -124,6 +129,11 @@ async def test_step_by_step_completion_does_not_double_stock(client: AsyncClient
 
     worker = await login(client, await _create_storekeeper(client, admin, fx["warehouse_id"]))
     assert (await client.post(f"{TASKS}/{task['task_id']}/start", headers=auth(worker))).status_code == 200
+    lpn = await client.post(
+        f"{TASKS}/{task['task_id']}/steps/{step['step_id']}/lpn",
+        headers=auth(worker), json={"qr": step["lpn_qr"]},
+    )
+    assert lpn.status_code == 200, lpn.text
     scan = await client.post(
         f"{TASKS}/{task['task_id']}/steps/{step['step_id']}/scan",
         headers=auth(worker), json={"qr": await _shelf_qr(step["target_shelf_id"])},
@@ -138,20 +148,14 @@ async def test_step_by_step_completion_does_not_double_stock(client: AsyncClient
     assert await _available(client, admin, fx) == Decimal("5")
 
 
-async def test_bulk_task_completion_does_not_double_stock(client: AsyncClient):
-    """POST /tasks/{id}/complete: залишок уже додано при проведенні, повторно не додається."""
+async def test_task_cannot_be_closed_in_bulk_without_scans(client: AsyncClient):
+    """Закриття всього завдання одним запитом прибране: воно обходило сканування й LPN."""
     admin = await login(client, ADMIN)
     fx = await _fixture(client, admin)
     order_id = await _completed_inbound(client, admin, fx, quantity="5")
     task = await _create_task(client, admin, order_id)
-    step = task["steps"][0]
 
-    done = await client.post(
-        f"{TASKS}/{task['task_id']}/complete",
-        headers=auth(admin),
-        json={"steps": [{"step_id": step["step_id"], "actual_quantity": 5}]},
-    )
-    assert done.status_code == 200, done.text
-    assert done.json()["task_status"] == "completed"
+    done = await client.post(f"{TASKS}/{task['task_id']}/complete", headers=auth(admin), json={})
 
-    assert await _available(client, admin, fx) == Decimal("5")
+    assert done.status_code in (404, 405), done.text
+    assert await _available(client, admin, fx) == Decimal("0")

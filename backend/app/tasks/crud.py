@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import logging
-from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -15,18 +14,18 @@ from sqlalchemy.orm import joinedload, selectinload
 from sqlalchemy.orm.interfaces import LoaderOption
 
 from app.core.enums import (
+    LpnStatus,
     OrderStatus,
     RoleName,
     UserStatus,
-    ShelfStatus,
     TaskStatus,
     TaskStepStatus,
     TaskType,
 )
 from app.orders.crud import InboundOrderNotFoundError
 from app.orders.models import InboundOrder, InboundOrderItem
-from app.stock.models import StockItem
-from app.tasks.schemas import WarehouseTaskCompleteRequest
+from app.stock import service as stock_service
+from app.stock.models import LpnContainer
 from app.tasks import priority as priority_service
 from app.tasks.models import (
     WarehouseTask,
@@ -73,23 +72,11 @@ class InvalidAssigneeError(Exception):
     pass
 
 
-class InvalidStepOverrideError(Exception):
-    pass
-
-
 class TaskNotFoundError(Exception):
     pass
 
 
 class TaskAccessDeniedError(Exception):
-    pass
-
-
-class TaskInvalidStateError(Exception):
-    pass
-
-
-class TaskCompletionValidationError(Exception):
     pass
 
 
@@ -444,295 +431,6 @@ async def get_warehouse_tasks_queue(
     return records, total_count
 
 
-async def _log_task_completion(
-    session: AsyncSession,
-    *,
-    task: WarehouseTask,
-    actor: User,
-    role_name: str,
-    completed_at: datetime
-) -> None:
-    """
-    Records structured audit information about who completed the task and when.
-    Executed inside the active DB transaction prior to commit.
-    """
-    completed_at_iso: str = completed_at.isoformat()
-    action_description: str = (
-        f"TASK COMPLETED: task_id={task.id}, "
-        f"inbound_order_id={task.inbound_order.id}, "
-        f"completed_by_user_id={actor.id}, "
-        f"completed_at={completed_at_iso}"
-    )
-    
-    logger.info(
-        "Task completed: task_id=%s warehouse_id=%s inbound_order_id=%s "
-        "completed_by_user_id=%s role=%s completed_at=%s",
-        task.id,
-        task.warehouse_id,
-        task.inbound_order_id,
-        actor.id,
-        role_name,
-        completed_at_iso,
-        extra={
-            "event": "warehouse_task_completed",
-            "task_id": task.id,
-            "warehouse_id": task.warehouse_id,
-            "inbound_order_id": task.inbound_order_id,
-            "completed_by_user_id": actor.id,
-            "actor_role": role_name,
-            "completed_at": completed_at_iso,
-        }
-    )
-
-
-async def complete_warehouse_task(
-    session: AsyncSession,
-    task_id: int,
-    actor_user_id: int,
-    data: WarehouseTaskCompleteRequest,
-) -> WarehouseTask:
-    """
-    Atomically completes a warehouse put-away task with pessimistic locking,
-    role & warehouse verification, shelf validation, and inventory stock updates.
-    """
-    actor, role_name = await _load_and_verify_actor(session, actor_user_id)
-
-    # 1. Pessimistically lock the task row to prevent concurrent double-completion
-    lock_task_stmt = (
-        select(WarehouseTask)
-        .where(WarehouseTask.id == task_id)
-        .options(
-            joinedload(WarehouseTask.inbound_order, innerjoin=True),
-            selectinload(WarehouseTask.assignees),
-            selectinload(WarehouseTask.steps).selectinload(WarehouseTaskStep.product),
-        )
-        .with_for_update(of=WarehouseTask)
-        .execution_options(populate_existing=True)
-    )
-    task: WarehouseTask | None = await session.scalar(lock_task_stmt)
-
-    if task is None:
-        raise TaskNotFoundError(f"Warehouse task with ID {task_id} was not found")
-
-    # 2. Verify warehouse isolation & worker assignment
-    _ensure_actor_can_access_task(actor, role_name, task)
-
-    # 3. Verify task lifecycle state
-    if task.task_status == TaskStatus.COMPLETED:
-        raise TaskInvalidStateError(
-            f"Warehouse task #{task.id} has already been completed"
-        )
-    if task.task_status == TaskStatus.CANCELED:
-        raise TaskInvalidStateError(
-            f"Warehouse task #{task.id} is canceled and cannot be completed"
-        )
-
-    if not task.steps:
-        raise TaskCompletionValidationError(
-            f"Warehouse task #{task.id} has no steps to complete"
-        )
-
-    steps_by_id: dict[int, WarehouseTaskStep] = {
-        step.id: step for step in task.steps
-    }
-
-    # Track ONLY steps transitioning to COMPLETED in this call to prevent double-counting stock
-    newly_completed_updates: dict[int, tuple[Decimal, int | None]] = {}
-    shelves_to_validate: set[int] = set()
-
-    if data.steps is not None:
-        submitted_step_ids: set[int] = {item.step_id for item in data.steps}
-        foreign_step_ids: set[int] = submitted_step_ids - set(steps_by_id.keys())
-        if foreign_step_ids:
-            raise TaskCompletionValidationError(
-                f"Step IDs {sorted(foreign_step_ids)} do not belong to task #{task.id}"
-            )
-
-        for item in data.steps:
-            step = steps_by_id[item.step_id]
-            if step.step_status == TaskStepStatus.COMPLETED:
-                raise TaskCompletionValidationError(
-                    f"Step #{step.id} is already completed and cannot be modified"
-                )
-            
-            resolved_shelf_id = (
-                item.target_shelf_id
-                if item.target_shelf_id is not None
-                else step.target_shelf_id
-            )
-            if item.actual_quantity > Decimal("0.00") and resolved_shelf_id is None:
-                raise TaskCompletionValidationError(
-                    f"Target shelf ID is required for step #{step.id} "
-                    f"when actual_quantity > 0"
-                )
-            
-            if resolved_shelf_id is not None:
-                shelves_to_validate.add(resolved_shelf_id)
-            
-            newly_completed_updates[step.id] = (
-                item.actual_quantity, resolved_shelf_id
-            )
-
-        # Ensure any steps omitted from payload were already completed beforehand
-        unsubmitted_step_ids: set[int] = set(steps_by_id.keys()) - submitted_step_ids
-        for omitted_id in unsubmitted_step_ids:
-            omitted_step = steps_by_id[omitted_id]
-            if omitted_step.step_status != TaskStepStatus.COMPLETED:
-                raise TaskCompletionValidationError(
-                    f"Step #{omitted_step.id} is still '{omitted_step.step_status.value}'. "
-                    "All steps must be provided or already completed"
-                )
-            if (
-                omitted_step.actual_quantity > Decimal("0.00")
-                and omitted_step.target_shelf_id is None
-            ):
-                raise TaskCompletionValidationError(
-                    f"Completed step #{omitted_step.id} is missing target_shelf_id"
-                )
-    else:
-        for step in task.steps:
-            if step.step_status == TaskStepStatus.COMPLETED:
-                if (
-                    step.actual_quantity > Decimal("0.00")
-                    and step.target_shelf_id is None
-                ):
-                    raise TaskCompletionValidationError(
-                        f"Step #{step.id} is missing target_shelf_id"
-                    )
-                continue
-
-            if data.confirm_planned_quantities:
-                if step.target_shelf_id is None:
-                    raise TaskCompletionValidationError(
-                        f"Cannot auto-confirm step #{step.id}: target_shelf_id is not assigned"
-                    )
-                if step.planned_quantity > Decimal("0.00"):
-                    shelves_to_validate.add(step.target_shelf_id)
-                
-                newly_completed_updates[step.id] = (
-                    step.planned_quantity, step.target_shelf_id,
-                )
-            else:
-                raise TaskCompletionValidationError(
-                    f"Step #{step.id} is not completed yet. Provide step results "
-                    "or set confirm_planned_quantities=True"
-                )
-
-    # 4. Validate and lock all target shelves in deterministic ID order (prevents deadlocks)
-    locked_shelves_by_id: dict[int, Shelf] = {}
-    if shelves_to_validate:
-        sorted_shelf_ids: list[int] = sorted(shelves_to_validate)
-        shelves_stmt = (
-            select(Shelf)
-            .join(Rack, Shelf.rack_id == Rack.id)
-            .where(
-                Shelf.id.in_(sorted_shelf_ids),
-                Rack.warehouse_id == task.warehouse_id,
-                Shelf.status == ShelfStatus.ACTIVE,
-            )
-            .order_by(Shelf.id.asc())
-            .with_for_update(of=Shelf)
-        )
-        locked_shelves = (await session.scalars(shelves_stmt)).all()
-        locked_shelves_by_id = {shelf.id: shelf for shelf in locked_shelves}
-
-        invalid_shelf_ids: set[int] = shelves_to_validate - set(locked_shelves_by_id.keys())
-        if invalid_shelf_ids:
-            raise TaskCompletionValidationError(
-                f"Target shelves {sorted(invalid_shelf_ids)} were not found, "
-                f"are inactive, or belong to another warehouse"
-            )
-
-    # 5. Aggregate placed quantities per (shelf_id, product_id) and update StockItem rows
-    stock_deltas: dict[tuple[int, int], Decimal] = defaultdict(lambda: Decimal("0.00"))
-    for step_id, (actual_qty, shelf_id) in newly_completed_updates.items():
-        if actual_qty > Decimal("0.00") and shelf_id is not None:
-            step = steps_by_id[step_id]
-            stock_deltas[(shelf_id, step.product_id)] += actual_qty
-
-    if stock_deltas:
-        target_product_ids: list[int] = sorted({pid for _, pid in stock_deltas.keys()})
-        target_stock_shelf_ids: list[int] = sorted({sid for sid, _ in stock_deltas.keys()})
-        
-        existing_stock_stmt = (
-            select(StockItem)
-            .where(
-                StockItem.shelf_id.in_(target_stock_shelf_ids),
-                StockItem.product_id.in_(target_product_ids),
-            )
-            .order_by(StockItem.id.asc())
-            .with_for_update(of=StockItem)
-        )
-        existing_stock_rows = (await session.scalars(existing_stock_stmt)).all()
-        
-        stock_by_pair: dict[tuple[int, int], StockItem] = {}
-        for stock_row in existing_stock_rows:
-            pair = (stock_row.shelf_id, stock_row.product_id)
-            if pair not in stock_by_pair:
-                stock_by_pair[pair] = stock_row
-        
-        for (shelf_id, product_id), delta_quantity in sorted(stock_deltas.items()):
-            existing_stock = stock_by_pair.get((shelf_id, product_id))
-            if existing_stock is None:
-                session.add(
-                    StockItem(
-                        product_id=product_id,
-                        shelf_id=shelf_id,
-                        quantity=delta_quantity,
-                    )
-                )
-        
-        for shelf_id in {sid for sid, _ in stock_deltas.keys()}:
-            shelf_obj = locked_shelves_by_id.get(shelf_id)
-            if shelf_obj is not None:
-                shelf_obj.is_occupied = True
-            
-    # 6. Persist step and task completion states
-    now: datetime = datetime.now(timezone.utc)
-    for step_id, (actual_qty, shelf_id) in newly_completed_updates.items():
-        step = steps_by_id[step_id]
-        step.actual_quantity = actual_qty
-        if shelf_id is not None:
-            step.target_shelf_id = shelf_id
-        step.completed_by_user_id = actor.id
-        step.step_status = TaskStepStatus.COMPLETED
-
-    # If a storekeeper picked up an unassigned task from the general queue, record them
-    if role_name == RoleName.WORKER.value and not task.assignees:
-        session.add(
-            WarehouseTaskAssignee(
-                warehouse_task_id=task.id,
-                user_id=actor.id,
-            )
-        )
-
-    if task.started_at is None:
-        task.started_at = now
-    task.completed_at = now
-    task.task_status = TaskStatus.COMPLETED
-
-    if data.completion_notes:
-        if task.notes:
-            task.notes = f"{task.notes}\n[Completion note]: {data.completion_notes}"
-        else:
-            task.notes = data.completion_notes
-    
-    await _log_task_completion(
-        session,
-        task=task,
-        actor=actor,
-        role_name=role_name,
-        completed_at=now,
-    )
-    
-    await session.commit()
-
-    completed_task: WarehouseTask | None = await get_warehouse_task(session, task.id)
-    if completed_task is None:
-        raise TaskNotFoundError(f"Warehouse task with ID {task_id} was not found")
-    return completed_task
-
-
 async def _lock_and_load_inbound_order(
     session: AsyncSession,
     inbound_order_id: int,
@@ -763,12 +461,17 @@ async def _lock_and_load_inbound_order(
     return inbound_order
 
 
+#: Завдання створюється з проведеної, але ще не розміщеної накладної.
+#: READY - якщо попереднє завдання скасували і менеджер формує нове.
+TASKABLE_ORDER_STATUSES: tuple[OrderStatus, ...] = (OrderStatus.IN_PROGRESS, OrderStatus.READY)
+
+
 def _ensure_order_confirmed(order: InboundOrder) -> None:
-    is_not_confirmed: bool = order.order_status != OrderStatus.COMPLETED
+    is_not_confirmed: bool = order.order_status not in TASKABLE_ORDER_STATUSES
     if is_not_confirmed:
         raise InboundOrderNotConfirmedError(
             f"Order {order.invoice_number} has status '{order.order_status.value}'. "
-            "Tasks can only be generated from a confirmed order"
+            "Tasks can only be generated from a posted order that is awaiting put-away"
         )
 
     has_no_items: bool = not order.items
@@ -776,6 +479,24 @@ def _ensure_order_confirmed(order: InboundOrder) -> None:
         raise EmptyInboundOrderError(
             f"Order {order.invoice_number} contains no line items"
         )
+
+
+async def _planned_containers(
+    session: AsyncSession,
+    order: InboundOrder,
+) -> list[LpnContainer]:
+    """LPN накладної, які ще чекають розміщення: з них будуються кроки завдання."""
+
+    item_ids: list[int] = [item.id for item in order.items]
+    stmt = (
+        select(LpnContainer)
+        .where(
+            LpnContainer.inbound_order_item_id.in_(item_ids),
+            LpnContainer.status == LpnStatus.PLANNED,
+        )
+        .order_by(LpnContainer.id)
+    )
+    return list((await session.scalars(stmt)).all())
 
 
 async def _ensure_no_active_task(
@@ -846,113 +567,6 @@ async def _validate_assignees(
             )
 
 
-async def _resolve_target_shelves(
-    session: AsyncSession,
-    order: InboundOrder,
-    data: PutawayTaskCreate,
-) -> dict[int, int | None]:
-    """
-    Determines target shelves for all order items without N+1 queries.
-
-    Priority:
-    1. Manual manager assignment from `step_overrides` (verifying shelf belongs to the warehouse).
-    2. Shelf in this warehouse that already stores this SKU (batch consolidation).
-    3. None — if the storekeeper selects the shelf directly upon scanning on-site.
-    """
-    order_item_ids: set[int] = {item.id for item in order.items}
-    manual_map: dict[int, int] = {}
-
-    has_step_overrides: bool = bool(data.step_overrides)
-    if has_step_overrides:
-        for override in data.step_overrides:
-            is_foreign_item = (
-                override.inbound_order_item_id not in order_item_ids
-            )
-            if is_foreign_item:
-                raise InvalidStepOverrideError(
-                    f"Item ID {override.inbound_order_item_id} "
-                    f"does not belong to order {order.invoice_number}"
-                )
-            manual_map[override.inbound_order_item_id] = override.target_shelf_id
-
-        # Validate all provided shelves in a single SQL query
-        requested_shelf_ids: set[int] = set(manual_map.values())
-        valid_shelves_stmt = (
-            select(Shelf.id)
-            .join(Rack, Shelf.rack_id == Rack.id)
-            .where(
-                Shelf.id.in_(requested_shelf_ids),
-                Rack.warehouse_id == order.warehouse_id,
-                Shelf.status == ShelfStatus.ACTIVE,
-            )
-        )
-        valid_shelves_result = await session.scalars(valid_shelves_stmt)
-        valid_shelf_ids: set[int] = set(valid_shelves_result.all())
-        invalid_shelves: set[int] = requested_shelf_ids - valid_shelf_ids
-
-        has_invalid_shelves: bool = bool(invalid_shelves)
-        if has_invalid_shelves:
-            raise InvalidStepOverrideError(
-                f"Shelves {sorted(invalid_shelves)} were not found, are inactive, "
-                f"or belong to another warehouse"
-            )
-
-    # For items without a manual shelf,
-    # find existing storage locations for the same SKUs in this warehouse
-    unresolved_product_ids: set[int] = {
-        item.product_id
-        for item in order.items
-        if item.id not in manual_map
-    }
-    suggested_shelf_by_product: dict[int, int] = {}
-
-    has_unresolved_products: bool = bool(unresolved_product_ids)
-    if has_unresolved_products:
-        # Select the shelf with the largest stock balance of the corresponding product
-        # in this warehouse (1 query)
-        stock_shelves_stmt = (
-            select(
-                StockItem.product_id,
-                StockItem.shelf_id,
-                func.sum(StockItem.quantity).label("total_quantity"),
-            )
-            .join(Shelf, StockItem.shelf_id == Shelf.id)
-            .join(Rack, Shelf.rack_id == Rack.id)
-            .where(
-                Rack.warehouse_id == order.warehouse_id,
-                Shelf.status == ShelfStatus.ACTIVE,
-                StockItem.product_id.in_(unresolved_product_ids),
-                StockItem.quantity > 0,
-            )
-            .group_by(
-                StockItem.product_id,
-                StockItem.shelf_id,
-            )
-            .order_by(
-                StockItem.product_id,
-                func.sum(StockItem.quantity).desc(),
-            )
-        )
-        stock_shelf_rows = (await session.execute(stock_shelves_stmt)).all()
-        for row in stock_shelf_rows:
-            # Pick the first shelf (with the highest stock balance) for each product
-            is_product_unmapped: bool = (
-                row.product_id not in suggested_shelf_by_product
-            )
-            if is_product_unmapped:
-                suggested_shelf_by_product[row.product_id] = row.shelf_id
-
-    resolved_shelves: dict[int, int | None] = {}
-    for item in order.items:
-        is_manually_assigned: bool = item.id in manual_map
-        if is_manually_assigned:
-            resolved_shelves[item.id] = manual_map[item.id]
-        else:
-            resolved_shelves[item.id] = suggested_shelf_by_product.get(item.product_id)
-
-    return resolved_shelves
-
-
 async def create_putaway_task_from_inbound_order(
     session: AsyncSession,
     inbound_order_id: int,
@@ -960,7 +574,10 @@ async def create_putaway_task_from_inbound_order(
     created_by_user_id: int,
 ) -> WarehouseTask:
     """
-    Creates a put-away task from a confirmed inbound order.
+    Creates a put-away task from a posted inbound order: one step per LPN container.
+
+    Target shelf and quantity of each step come from the container (the posting
+    plan that reserved the space), so the storekeeper puts exactly what was reserved.
     """
     # 1. Pessimistically lock the order row
     locked_order: InboundOrder = await _lock_and_load_inbound_order(
@@ -986,20 +603,24 @@ async def create_putaway_task_from_inbound_order(
             warehouse_id=locked_order.warehouse_id,
         )
 
-    # 5. Batch-resolve and validate target shelves
-    target_shelves_by_item: dict[int, int | None] = (
-        await _resolve_target_shelves(session, locked_order, data)
-    )
+    # 5. Кроки - LPN, що чекають розміщення; полиця й кількість - з плану проведення
+    containers: list[LpnContainer] = await _planned_containers(session, locked_order)
+    if not containers:
+        raise EmptyInboundOrderError(
+            f"Order {locked_order.invoice_number} has no LPN containers awaiting put-away"
+        )
+    item_by_id = {item.id: item for item in locked_order.items}
 
     # 6. Order the steps: ABC-пріоритет товару, потім відстань до входу
     candidates: list[StepCandidate] = [
         StepCandidate(
-            inbound_order_item_id=item.id,
-            product_id=item.product_id,
-            target_shelf_id=target_shelves_by_item.get(item.id),
-            planned_quantity=item.quantity,
+            inbound_order_item_id=container.inbound_order_item_id,
+            product_id=item_by_id[container.inbound_order_item_id].product_id,
+            target_shelf_id=container.shelf_id,
+            planned_quantity=container.quantity,
+            lpn_container_id=container.id,
         )
-        for item in locked_order.items
+        for container in containers
     ]
     ordered_candidates: list[StepCandidate] = await priority_service.order_steps(
         session,
@@ -1025,14 +646,13 @@ async def create_putaway_task_from_inbound_order(
     try:
         await session.flush()
 
-        item_by_id = {item.id: item for item in locked_order.items}
-
         steps: list[WarehouseTaskStep] = [
             WarehouseTaskStep(
                 warehouse_task_id=task.id,
                 inbound_order_item_id=candidate.inbound_order_item_id,
                 product_id=candidate.product_id,
                 target_shelf_id=candidate.target_shelf_id,
+                lpn_container_id=candidate.lpn_container_id,
                 planned_quantity=candidate.planned_quantity,
                 actual_quantity=Decimal("0.00"),
                 package_type=item_by_id[candidate.inbound_order_item_id].package_type,
@@ -1042,6 +662,7 @@ async def create_putaway_task_from_inbound_order(
             for index, candidate in enumerate(ordered_candidates)
         ]
         session.add_all(steps)
+        locked_order.order_status = OrderStatus.READY
 
         if assignee_ids:
             session.add_all(
@@ -1113,6 +734,36 @@ class QrMismatchError(Exception):
         )
         self.expected_shelf_code = expected_shelf.code
         self.scanned_shelf_code = scanned_shelf.code
+
+
+class LpnQrNotFoundError(Exception):
+    def __init__(self, qr: str) -> None:
+        super().__init__(f"LPN з QR-кодом {qr!r} не знайдено")
+        self.qr = qr
+
+
+class LpnMismatchError(Exception):
+    """Відскановано LPN іншого кроку чи іншої накладної."""
+
+    def __init__(self, expected_qr: str, scanned_qr: str) -> None:
+        super().__init__(
+            "LPN не відповідає кроку: "
+            f"очікували {expected_qr}, відскановано {scanned_qr}"
+        )
+        self.expected_qr = expected_qr
+        self.scanned_qr = scanned_qr
+
+
+SCAN_LPN_FIRST: str = "Спершу відскануйте LPN"
+SCAN_SHELF_FIRST: str = "Спершу відскануйте QR полиці"
+
+
+@dataclass(slots=True, frozen=True)
+class LpnScanResult:
+    step: WarehouseTaskStep
+    container: LpnContainer
+    target_shelf: Shelf | None
+    target_rack_code: str | None
 
 
 async def list_warehouse_tasks(
@@ -1239,31 +890,126 @@ async def _next_pending_step(
     return pending[0] if pending else None
 
 
+def _ensure_task_open(task: WarehouseTask) -> None:
+    is_finished: bool = task.task_status in (TaskStatus.COMPLETED, TaskStatus.CANCELED)
+    if is_finished:
+        raise StepStateError(
+            f"Завдання вже у статусі {task.task_status.value}"
+        )
+
+
+def _ensure_step_pending(step: WarehouseTaskStep) -> None:
+    if step.step_status != TaskStepStatus.PENDING:
+        raise StepStateError(
+            f"Крок {step.id} вже у статусі {step.step_status.value}"
+        )
+
+
+def _mark_task_started(task: WarehouseTask) -> None:
+    if task.started_at is None:
+        task.started_at = datetime.now(tz=timezone.utc)
+    if task.task_status in (TaskStatus.NEW, TaskStatus.ASSIGNED):
+        task.task_status = TaskStatus.IN_PROGRESS
+
+
+async def _find_shelf_by_qr(
+    session: AsyncSession,
+    warehouse_id: int,
+    qr: str,
+) -> Shelf | None:
+    shelf_stmt = (
+        select(Shelf)
+        .join(Rack, Shelf.rack_id == Rack.id)
+        .where(
+            Shelf.qr == qr,
+            Rack.warehouse_id == warehouse_id,
+        )
+    )
+    return await session.scalar(shelf_stmt)
+
+
+async def accept_lpn(
+    session: AsyncSession,
+    task: WarehouseTask,
+    step_id: int,
+    qr: str,
+) -> LpnScanResult:
+    """Комірник сканує LPN кроку: контейнер прийнято, далі - QR полиці.
+
+    Повторне сканування того самого LPN нічого не змінює і не є помилкою.
+    """
+
+    _ensure_task_open(task)
+    step: WarehouseTaskStep = _find_step(task, step_id)
+    _ensure_step_pending(step)
+
+    if step.lpn_container_id is None:
+        raise StepStateError(
+            f"Крок {step_id} не має LPN-контейнера; відскануйте QR полиці"
+        )
+
+    container: LpnContainer | None = await session.scalar(
+        select(LpnContainer)
+        .where(LpnContainer.id == step.lpn_container_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if container is None:
+        raise StepStateError(f"LPN-контейнер кроку {step_id} не знайдено")
+
+    if qr != container.qr:
+        other: LpnContainer | None = await session.scalar(
+            select(LpnContainer).where(LpnContainer.qr == qr)
+        )
+        if other is not None:
+            raise LpnMismatchError(container.qr, qr)
+        if await _find_shelf_by_qr(session, task.warehouse_id, qr) is not None:
+            raise StepStateError(f"{SCAN_LPN_FIRST}, а потім QR полиці")
+        raise LpnQrNotFoundError(qr)
+
+    if step.lpn_accepted_at is None:
+        step.lpn_accepted_at = datetime.now(tz=timezone.utc)
+        if container.status == LpnStatus.PLANNED:
+            container.status = LpnStatus.RECEIVED
+        _mark_task_started(task)
+        await session.commit()
+
+    target_shelf: Shelf | None = None
+    rack_code: str | None = None
+    if step.target_shelf_id is not None:
+        target_shelf = await session.get(Shelf, step.target_shelf_id)
+        if target_shelf is not None:
+            rack: Rack | None = await session.get(Rack, target_shelf.rack_id)
+            rack_code = rack.code if rack else None
+
+    return LpnScanResult(
+        step=step,
+        container=container,
+        target_shelf=target_shelf,
+        target_rack_code=rack_code,
+    )
+
+
 async def scan_step(
     session: AsyncSession,
     task: WarehouseTask,
     step_id: int,
     qr: str,
 ) -> tuple[WarehouseTaskStep, Shelf, str, int | None]:
-    """Перевіряє QR полиці для кроку розміщення."""
+    """Перевіряє QR полиці для кроку розміщення.
 
+    Для кроку з LPN полицю сканують лише після LPN, і лише цільову.
+    """
+
+    _ensure_task_open(task)
     step: WarehouseTaskStep = _find_step(task, step_id)
+    _ensure_step_pending(step)
 
-    is_pending: bool = step.step_status == TaskStepStatus.PENDING
-    if not is_pending:
-        raise StepStateError(
-            f"Крок {step_id} вже у статусі {step.step_status.value}"
-        )
+    has_lpn: bool = step.lpn_container_id is not None
+    if has_lpn and step.lpn_accepted_at is None:
+        raise StepStateError(SCAN_LPN_FIRST)
 
-    shelf_stmt = (
-        select(Shelf)
-        .join(Rack, Shelf.rack_id == Rack.id)
-        .where(
-            Shelf.qr == qr,
-            Rack.warehouse_id == task.warehouse_id,
-        )
-    )
-    shelf: Shelf | None = await session.scalar(shelf_stmt)
+    shelf: Shelf | None = await _find_shelf_by_qr(session, task.warehouse_id, qr)
     if shelf is None:
         raise ShelfQrNotFoundError(qr)
 
@@ -1273,7 +1019,14 @@ async def scan_step(
             raise QrMismatchError(expected, shelf)
 
     if step.target_shelf_id is None:
+        if has_lpn:
+            raise StepStateError(
+                f"Крок {step_id} не має цільової полиці; повідомте менеджера"
+            )
         step.target_shelf_id = shelf.id
+
+    if step.shelf_confirmed_at is None:
+        step.shelf_confirmed_at = datetime.now(tz=timezone.utc)
 
     await session.commit()
 
@@ -1289,38 +1042,63 @@ async def complete_step(
     user_id: int,
     actual_quantity: Decimal | None = None,
 ) -> WarehouseTask:
-    """Підтверджує крок; коли всі кроки виконані - закриває завдання."""
+    """Підтверджує крок: товар LPN зараховується на полицю.
 
-    step: WarehouseTaskStep = _find_step(task, step_id)
+    Коли всі кроки виконані, завдання закривається, а накладна стає «Завершено».
+    """
 
-    is_pending: bool = step.step_status == TaskStepStatus.PENDING
-    if not is_pending:
-        raise StepStateError(
-            f"Крок {step_id} вже у статусі {step.step_status.value}"
-        )
-
-    has_no_target_shelf: bool = step.target_shelf_id is None
-    if has_no_target_shelf:
-        raise StepStateError(
-            "Спочатку відскануйте QR полиці для цього кроку"
-        )
-
-    quantity: Decimal = (
-        step.planned_quantity
-        if actual_quantity is None
-        else Decimal(str(actual_quantity))
+    _ensure_task_open(task)
+    _find_step(task, step_id)
+    # Блокуємо рядок кроку: два одночасні підтвердження не мають двічі покласти товар.
+    step: WarehouseTaskStep = await session.scalar(
+        select(WarehouseTaskStep)
+        .where(WarehouseTaskStep.id == step_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
     )
-    if quantity < 0:
-        raise StepStateError("Фактична кількість не може бути від'ємною")
 
-    step.actual_quantity = quantity
+    _ensure_step_pending(step)
+
+    if step.lpn_container_id is not None and step.lpn_accepted_at is None:
+        raise StepStateError(SCAN_LPN_FIRST)
+
+    has_no_shelf_scan: bool = step.target_shelf_id is None or step.shelf_confirmed_at is None
+    if has_no_shelf_scan:
+        raise StepStateError(SCAN_SHELF_FIRST)
+
+    # Часткове розміщення поки не підтримується: кладемо рівно те, що в контейнері.
+    planned: Decimal = Decimal(str(step.planned_quantity))
+    if actual_quantity is not None and Decimal(str(actual_quantity)) != planned:
+        raise StepStateError(
+            f"Фактична кількість має дорівнювати кількості в контейнері ({planned}); "
+            "про розбіжність повідомте менеджера через «Проблема з кроком»"
+        )
+
+    container: LpnContainer | None = None
+    if step.lpn_container_id is not None:
+        container = await session.scalar(
+            select(LpnContainer)
+            .where(LpnContainer.id == step.lpn_container_id)
+            .with_for_update()
+        )
+    if container is not None:
+        await stock_service.store_on_shelf(
+            session,
+            task.warehouse_id,
+            product_id=step.product_id,
+            package_type=step.package_type,
+            shelf_id=step.target_shelf_id,
+            quantity=planned,
+            user_id=user_id,
+            order_id=task.inbound_order_id,
+        )
+        container.status = LpnStatus.STORED
+        container.shelf_id = step.target_shelf_id
+
+    step.actual_quantity = planned
     step.completed_by_user_id = user_id
     step.step_status = TaskStepStatus.COMPLETED
-
-    if task.started_at is None:
-        task.started_at = datetime.now(tz=timezone.utc)
-    if task.task_status in (TaskStatus.NEW, TaskStatus.ASSIGNED):
-        task.task_status = TaskStatus.IN_PROGRESS
+    _mark_task_started(task)
 
     all_completed: bool = all(
         item.step_status == TaskStepStatus.COMPLETED for item in task.steps
@@ -1328,6 +1106,9 @@ async def complete_step(
     if all_completed:
         task.task_status = TaskStatus.COMPLETED
         task.completed_at = datetime.now(tz=timezone.utc)
+        order: InboundOrder | None = await session.get(InboundOrder, task.inbound_order_id)
+        if order is not None and order.order_status in TASKABLE_ORDER_STATUSES:
+            order.order_status = OrderStatus.COMPLETED
 
     await session.commit()
     refreshed = await get_warehouse_task(session, task.id)

@@ -23,6 +23,7 @@ from tests.utils import (
     create_supplier,
     create_warehouse_with_racks,
     login,
+    put_away_task,
     unique,
 )
 
@@ -74,7 +75,13 @@ async def _post_order(client, token, fixture, items) -> dict:
     )
     assert created.status_code == 201, created.text
     order_id = created.json()["inbound_order_id"]
-    return {"order_id": order_id, "response": await client.post(f"{INBOUND}/{order_id}/post", headers=auth(token))}
+    response = await client.post(f"{INBOUND}/{order_id}/post", headers=auth(token))
+    if response.status_code == 200:
+        # Проведення лише резервує місце; на полиці товар кладе завдання комірника
+        task = await client.post(f"{INBOUND}/{order_id}/tasks", headers=auth(token), json={})
+        assert task.status_code == 201, task.text
+        await put_away_task(client, token, task.json())
+    return {"order_id": order_id, "response": response}
 
 
 def _plan(placements: list[dict]) -> list[tuple]:

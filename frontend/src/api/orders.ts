@@ -2,6 +2,7 @@ import { request } from './client';
 import type {
   CapacityCheck,
   LpnContainer,
+  LpnStatus,
   InboundOrder,
   InboundOrderItemPayload,
   InboundOrderPayload,
@@ -91,6 +92,17 @@ export const ORDER_STATUS_LABELS: Record<OrderStatus, string> = {
   completed: 'Завершено',
   canceled: 'Скасовано',
 };
+
+export const LPN_STATUS_LABELS: Record<LpnStatus, string> = {
+  planned: 'очікує',
+  received: 'прийнято',
+  stored: 'на полиці',
+  canceled: 'скасовано',
+};
+
+/** Скасувати проведену, але ще не розміщену накладну: звільняє резерв полиць і скасовує завдання. */
+export const cancelInboundOrder = (orderId: number) =>
+  request<InboundOrder>(`${INBOUND}/${orderId}`, { method: 'PATCH', body: { order_status: 'canceled' } });
 
 export const ORDER_TYPE_LABELS: Record<OrderType, string> = {
   inbound: 'Прихідна',

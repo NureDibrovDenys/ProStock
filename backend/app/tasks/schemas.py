@@ -3,17 +3,10 @@ from __future__ import annotations
 from datetime import datetime
 from decimal import Decimal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field
 
-from app.core.enums import TaskStatus, TaskStepStatus, TaskType
+from app.core.enums import LpnStatus, TaskStatus, TaskStepStatus, TaskType
 from app.core.validators import StrippedStr, UniquePositiveIds
-
-
-class PutawayStepOverride(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    inbound_order_item_id: int = Field(..., gt=0)
-    target_shelf_id: int = Field(..., gt=0)
 
 
 class PutawayTaskCreate(BaseModel):
@@ -34,91 +27,6 @@ class PutawayTaskCreate(BaseModel):
         default=None, max_length=2000,
         description="Manager's comment for warehouse staff",
     )
-    step_overrides: list[PutawayStepOverride] | None = Field(
-        default=None,
-        description=(
-            "Optional manual assignment of target shelves for items on a waybill"
-        ),
-    )
-
-    @field_validator("step_overrides")
-    @classmethod
-    def _unique_item_overrides(
-        cls, value: list[PutawayStepOverride] | None
-    ) -> list[PutawayStepOverride] | None:
-        if not value:
-            return value
-
-        item_ids: list[int] = [item.inbound_order_item_id for item in value]
-        has_duplicates: bool = len(item_ids) != len(set(item_ids))
-        if has_duplicates:
-            raise ValueError(
-                "Duplicate inbound_order_item_id values in step_overrides are not allowed"
-            )
-
-        return value
-
-
-class TaskStepCompleteInput(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    step_id: int = Field(
-        ..., gt=0,
-        description="Warehouse task step ID"
-    )
-    actual_quantity: Decimal = Field(
-        ..., ge=Decimal("0.00"), max_digits=10, decimal_places=2,
-        description=(
-            "Actually placed quantity (0 if items were damaged or missing)"
-        ),
-    )
-    target_shelf_id: int | None = Field(
-        default=None,
-        gt=0,
-        description=(
-            "Target shelf ID verified by QR scan; required if step has no "
-            "pre-assigned target_shelf_id and actual_quantity > 0"
-        ),
-    )
-
-
-class WarehouseTaskCompleteRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    steps: list[TaskStepCompleteInput] | None = Field(
-        default=None, min_length=1, max_length=500,
-        description=(
-            "Execution results for each task step. If omitted, all steps must already "
-            "be completed unless confirm_planned_quantities=True."
-        ),
-    )
-    confirm_planned_quantities: bool = Field(
-        default=False,
-        description=(
-            "When steps are omitted, confirms all pending steps with their planned "
-            "quantities on their pre-assigned target shelves."
-        ),
-    )
-    completion_notes: StrippedStr | None = Field(
-        default=None,
-        max_length=1000,
-        description="Optional comment or discrepancy note upon task completion",
-    )
-
-    @field_validator("steps")
-    @classmethod
-    def _unique_step_ids(
-        cls, value: list[TaskStepCompleteInput] | None
-    ) -> list[TaskStepCompleteInput] | None:
-        if not value:
-            return value
-
-        step_ids: list[int] = [step.step_id for step in value]
-        has_duplicates: bool = len(step_ids) != len(set(step_ids))
-        if has_duplicates:
-            raise ValueError("Duplicate step_id values in steps are not allowed")
-
-        return value
 
 
 class WarehouseTaskAssigneeResponse(BaseModel):
@@ -144,6 +52,11 @@ class WarehouseTaskStepResponse(BaseModel):
     package_type: str
     step_status: TaskStepStatus
     step_order: int = 0
+    lpn_container_id: int | None = None
+    lpn_qr: str | None = None
+    lpn_status: LpnStatus | None = None
+    lpn_accepted_at: datetime | None = None
+    shelf_confirmed_at: datetime | None = None
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -227,6 +140,26 @@ class StepScanResponse(BaseModel):
     rack_code: str
     step_status: TaskStepStatus
     next_step_id: int | None
+
+
+class LpnScanResponse(BaseModel):
+    """LPN прийнято: що в контейнері і куди його нести."""
+
+    task_id: int
+    step_id: int
+    step_status: TaskStepStatus
+    lpn_container_id: int
+    lpn_qr: str
+    lpn_status: LpnStatus
+    lpn_accepted_at: datetime
+    product_id: int
+    product_name: str
+    sku_code: str
+    planned_quantity: Decimal
+    package_type: str
+    target_shelf_id: int | None
+    target_shelf_code: str | None
+    target_rack_code: str | None
 
 
 class StepCompleteRequest(BaseModel):

@@ -6,20 +6,31 @@ import 'task_models.dart';
 
 /// Контракт API завдань - його реалізує [TasksRepository], у тестах - фейк.
 abstract interface class TasksApi {
-  Future<List<WarehouseTask>> queue();
+  /// Сторінка черги. Без [statuses] - лише активні завдання (не виконані й не скасовані).
+  Future<TaskPage> queue({
+    List<TaskStatus>? statuses,
+    int offset = 0,
+    int limit = kTaskPageSize,
+  });
 
+  /// Повне завдання з кроками (у черзі кроків немає).
   Future<WarehouseTask> task(int taskId);
 
   Future<WarehouseTask> start(int taskId);
 
+  /// Перше сканування кроку: LPN-контейнер.
+  Future<LpnScanResult> acceptLpn(int taskId, int stepId, String qr);
+
+  /// Друге сканування кроку: QR цільової полиці.
   Future<ScanResult> scan(int taskId, int stepId, String qr);
 
   Future<WarehouseTask> completeStep(int taskId, int stepId);
 
-  Future<List<LpnContainer>> lpnContainers(int orderId);
-
+  /// Полиці стелажа із заповненістю — список біля цільової полиці.
   Future<List<ShelfInfo>> rackShelves(int warehouseId, String rackCode);
 }
+
+const kTaskPageSize = 20;
 
 /// Запити до `/api/v1/tasks`.
 class TasksRepository implements TasksApi {
@@ -29,13 +40,29 @@ class TasksRepository implements TasksApi {
 
   /// Черга: власні завдання комірника та загальна черга складу.
   @override
-  Future<List<WarehouseTask>> queue() async {
+  Future<TaskPage> queue({
+    List<TaskStatus>? statuses,
+    int offset = 0,
+    int limit = kTaskPageSize,
+  }) async {
     try {
-      final response = await _api.dio.get<Map<String, dynamic>>('/tasks');
+      final response = await _api.dio.get<Map<String, dynamic>>(
+        '/tasks',
+        queryParameters: {
+          if (statuses != null && statuses.isNotEmpty)
+            'task_status': [for (final status in statuses) status.apiValue],
+          'limit': limit,
+          'offset': offset,
+        },
+        options: Options(listFormat: ListFormat.multi),
+      );
       final items = response.data?['items'] as List<dynamic>? ?? [];
-      return items
-          .map((item) => WarehouseTask.fromJson(item as Map<String, dynamic>))
-          .toList();
+      return TaskPage(
+        items: items
+            .map((item) => WarehouseTask.fromJson(item as Map<String, dynamic>))
+            .toList(),
+        total: response.data?['total'] as int? ?? items.length,
+      );
     } on DioException catch (e) {
       throw ApiException.fromDio(e);
     }
@@ -44,8 +71,9 @@ class TasksRepository implements TasksApi {
   @override
   Future<WarehouseTask> task(int taskId) async {
     try {
-      final response =
-          await _api.dio.get<Map<String, dynamic>>('/tasks/$taskId');
+      final response = await _api.dio.get<Map<String, dynamic>>(
+        '/tasks/$taskId',
+      );
       return WarehouseTask.fromJson(response.data!);
     } on DioException catch (e) {
       throw ApiException.fromDio(e);
@@ -56,15 +84,30 @@ class TasksRepository implements TasksApi {
   @override
   Future<WarehouseTask> start(int taskId) async {
     try {
-      final response =
-          await _api.dio.post<Map<String, dynamic>>('/tasks/$taskId/start');
+      final response = await _api.dio.post<Map<String, dynamic>>(
+        '/tasks/$taskId/start',
+      );
       return WarehouseTask.fromJson(response.data!);
     } on DioException catch (e) {
       throw ApiException.fromDio(e);
     }
   }
 
-  /// Перевіряє QR полиці для кроку.
+  /// Приймає LPN кроку; сервер перевіряє, що це саме контейнер цього кроку.
+  @override
+  Future<LpnScanResult> acceptLpn(int taskId, int stepId, String qr) async {
+    try {
+      final response = await _api.dio.post<Map<String, dynamic>>(
+        '/tasks/$taskId/steps/$stepId/lpn',
+        data: {'qr': qr},
+      );
+      return LpnScanResult.fromJson(response.data!);
+    } on DioException catch (e) {
+      throw ApiException.fromDio(e);
+    }
+  }
+
+  /// Перевіряє QR полиці для кроку (лише після LPN).
   @override
   Future<ScanResult> scan(int taskId, int stepId, String qr) async {
     try {
@@ -87,21 +130,6 @@ class TasksRepository implements TasksApi {
         data: const <String, dynamic>{},
       );
       return WarehouseTask.fromJson(response.data!);
-    } on DioException catch (e) {
-      throw ApiException.fromDio(e);
-    }
-  }
-
-  /// LPN-контейнери накладної для фази сканування контейнера.
-  @override
-  Future<List<LpnContainer>> lpnContainers(int orderId) async {
-    try {
-      final response = await _api.dio.get<List<dynamic>>(
-        '/inbound-orders/$orderId/lpn-containers',
-      );
-      return (response.data ?? [])
-          .map((item) => LpnContainer.fromJson(item as Map<String, dynamic>))
-          .toList();
     } on DioException catch (e) {
       throw ApiException.fromDio(e);
     }

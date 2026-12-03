@@ -29,30 +29,84 @@ extension _QueueFilterLabel on _QueueFilter {
         _QueueFilter.completed => 'Виконано',
       };
 
-  bool matches(WarehouseTask task) => switch (this) {
-        _QueueFilter.all => true,
-        _QueueFilter.created =>
-          task.status == TaskStatus.queued || task.status == TaskStatus.assigned,
-        _QueueFilter.inProgress => task.status == TaskStatus.inProgress,
-        _QueueFilter.completed => task.status == TaskStatus.completed,
+  /// Фільтр іде на сервер: «Усі» - лише активні завдання, «Виконано» - завершені.
+  List<TaskStatus>? get statuses => switch (this) {
+        _QueueFilter.all => null,
+        _QueueFilter.created => const [TaskStatus.queued, TaskStatus.assigned],
+        _QueueFilter.inProgress => const [TaskStatus.inProgress],
+        _QueueFilter.completed => const [TaskStatus.completed],
       };
 }
 
 class _TaskQueueScreenState extends State<TaskQueueScreen> {
-  late Future<List<WarehouseTask>> _future;
   _QueueFilter _filter = _QueueFilter.all;
+  List<WarehouseTask> _tasks = const [];
+  int _total = 0;
+  bool _loading = true;
+  bool _loadingMore = false;
+  Object? _error;
+
+  /// Номер запиту: відповідь на застарілий фільтр не перезаписує новий.
+  int _generation = 0;
+
+  bool get _hasMore => _tasks.length < _total;
 
   @override
   void initState() {
     super.initState();
-    _future = widget.repository.queue();
+    _reload();
   }
 
   Future<void> _reload() async {
+    final generation = ++_generation;
     setState(() {
-      _future = widget.repository.queue();
+      _loading = true;
+      _error = null;
     });
-    await _future;
+    try {
+      final page = await widget.repository.queue(statuses: _filter.statuses);
+      if (!mounted || generation != _generation) return;
+      setState(() {
+        _tasks = page.items;
+        _total = page.total;
+        _loading = false;
+      });
+    } catch (error) {
+      if (!mounted || generation != _generation) return;
+      setState(() {
+        _error = error;
+        _loading = false;
+      });
+    }
+  }
+
+  Future<void> _loadMore() async {
+    if (_loadingMore || !_hasMore) return;
+    final generation = _generation;
+    setState(() => _loadingMore = true);
+    try {
+      final page = await widget.repository.queue(
+        statuses: _filter.statuses,
+        offset: _tasks.length,
+      );
+      if (!mounted || generation != _generation) return;
+      final known = {for (final task in _tasks) task.id};
+      setState(() {
+        _tasks = [..._tasks, ...page.items.where((task) => !known.contains(task.id))];
+        _total = page.total;
+      });
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(e.message)));
+    } finally {
+      if (mounted) setState(() => _loadingMore = false);
+    }
+  }
+
+  void _selectFilter(_QueueFilter filter) {
+    if (filter == _filter) return;
+    setState(() => _filter = filter);
+    _reload();
   }
 
   Future<void> _openTask(WarehouseTask task) async {
@@ -90,7 +144,7 @@ class _TaskQueueScreenState extends State<TaskQueueScreen> {
                     _FilterChip(
                       label: filter.label,
                       active: _filter == filter,
-                      onTap: () => setState(() => _filter = filter),
+                      onTap: () => _selectFilter(filter),
                     ),
                     const SizedBox(width: 8),
                   ],
@@ -107,21 +161,21 @@ class _TaskQueueScreenState extends State<TaskQueueScreen> {
   Widget _buildList() {
     return RefreshIndicator(
       onRefresh: _reload,
-      child: FutureBuilder<List<WarehouseTask>>(
-        future: _future,
-        builder: (context, snapshot) {
-          if (snapshot.connectionState == ConnectionState.waiting) {
+      child: Builder(
+        builder: (context) {
+          if (_loading) {
             return const Center(child: CircularProgressIndicator());
           }
-          if (snapshot.hasError) {
+          final error = _error;
+          if (error != null) {
             return ListView(
               children: [
                 const SizedBox(height: 48),
                 Padding(
                   padding: const EdgeInsets.all(16),
                   child: Text(
-                    snapshot.error is ApiException
-                        ? (snapshot.error as ApiException).message
+                    error is ApiException
+                        ? error.message
                         : 'Не вдалося завантажити чергу завдань.',
                     textAlign: TextAlign.center,
                     style: const TextStyle(color: AppColors.danger),
@@ -137,23 +191,23 @@ class _TaskQueueScreenState extends State<TaskQueueScreen> {
             );
           }
 
-          final all = snapshot.data ?? const <WarehouseTask>[];
-          final tasks = all.where(_filter.matches).toList();
+          final tasks = _tasks;
           if (tasks.isEmpty) {
+            final isQueue = _filter == _QueueFilter.all;
             return ListView(
               children: [
                 const SizedBox(height: 64),
                 const Icon(Icons.inbox_outlined, size: 48, color: AppColors.muted),
                 const SizedBox(height: 12),
                 Text(
-                  all.isEmpty ? 'Черга порожня' : 'Немає завдань у цьому фільтрі',
+                  isQueue ? 'Черга порожня' : 'Немає завдань у цьому фільтрі',
                   textAlign: TextAlign.center,
                   style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
                 ),
                 const SizedBox(height: 6),
-                if (all.isEmpty)
+                if (isQueue)
                   const Text(
-                    'Нові завдання з\'являться після проведення прихідної накладної.',
+                    'Нові завдання з\'являться, коли менеджер створить їх з проведеної накладної.',
                     textAlign: TextAlign.center,
                     style: TextStyle(color: AppColors.muted),
                   ),
@@ -161,13 +215,35 @@ class _TaskQueueScreenState extends State<TaskQueueScreen> {
             );
           }
 
-          return ListView.separated(
-            padding: const EdgeInsets.all(16),
-            itemCount: tasks.length,
-            separatorBuilder: (_, _) => const SizedBox(height: 12),
-            itemBuilder: (context, index) => TaskCard(
-              task: tasks[index],
-              onTap: () => _openTask(tasks[index]),
+          return NotificationListener<ScrollNotification>(
+            // Підвантажуємо наступну сторінку, коли до кінця списку лишається небагато
+            onNotification: (notification) {
+              if (notification.metrics.extentAfter < 300) _loadMore();
+              return false;
+            },
+            child: ListView.separated(
+              padding: const EdgeInsets.all(16),
+              itemCount: tasks.length + (_hasMore ? 1 : 0),
+              separatorBuilder: (_, _) => const SizedBox(height: 12),
+              itemBuilder: (context, index) {
+                if (index == tasks.length) {
+                  return Center(
+                    child: _loadingMore
+                        ? const Padding(
+                            padding: EdgeInsets.all(8),
+                            child: CircularProgressIndicator(),
+                          )
+                        : TextButton(
+                            onPressed: _loadMore,
+                            child: Text('Показати ще (${_total - tasks.length})'),
+                          ),
+                  );
+                }
+                return TaskCard(
+                  task: tasks[index],
+                  onTap: () => _openTask(tasks[index]),
+                );
+              },
             ),
           );
         },
@@ -377,7 +453,7 @@ class TaskCard extends StatelessWidget {
               ),
               const SizedBox(height: 12),
               Text(
-                '${task.completedSteps} з ${task.steps.length} кроків',
+                '${task.completedSteps} з ${task.totalSteps} кроків',
                 style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
               ),
               const SizedBox(height: 6),

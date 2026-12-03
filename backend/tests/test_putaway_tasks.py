@@ -22,6 +22,7 @@ from tests.utils import (
     create_recipient,
     create_warehouse_with_racks,
     login,
+    scan_step,
     unique,
 )
 
@@ -68,6 +69,7 @@ async def _fixture(client: AsyncClient, token: str, *, racks: int = 2) -> dict:
 
 
 async def _completed_inbound(client: AsyncClient, token: str, fixture: dict, quantity: str = "5") -> int:
+    """Проведена накладна: місце зарезервоване, товар чекає завдання комірника."""
     created = await client.post(
         INBOUND,
         headers=auth(token),
@@ -251,6 +253,24 @@ async def test_start_scan_and_complete_flow(client: AsyncClient):
     assert started.json()["started_at"] is not None
 
     stock_before = await _available(client, admin_token, fixture)
+    step_url = f"{TASKS}/{task['task_id']}/steps/{step['step_id']}"
+
+    # Полиця до LPN - не можна
+    shelf_first = await client.post(
+        f"{step_url}/scan", headers=auth(worker_token), json={"qr": step["target_shelf_qr"]}
+    )
+    assert shelf_first.status_code == 409, shelf_first.text
+    assert "LPN" in shelf_first.json()["detail"]
+
+    accepted = await client.post(f"{step_url}/lpn", headers=auth(worker_token), json={"qr": step["lpn_qr"]})
+    assert accepted.status_code == 200, accepted.text
+    body = accepted.json()
+    assert body["lpn_qr"] == step["lpn_qr"]
+    assert body["lpn_status"] == "received"
+    assert body["product_name"] == "Коробка"
+    assert Decimal(body["planned_quantity"]) == Decimal("5.00")
+    assert body["target_shelf_code"] == step["target_shelf_code"]
+    assert body["target_rack_code"] == step["target_rack_code"]
 
     target_shelf_id = step["target_shelf_id"]
     wrong_shelf_id = next(
@@ -298,18 +318,42 @@ async def test_start_scan_and_complete_flow(client: AsyncClient):
     assert body["steps"][0]["step_status"] == "completed"
     assert Decimal(body["steps"][0]["actual_quantity"]) == Decimal("5.00")
 
-    # Проведення накладної вже змінило залишки; виконання завдання їх не дублює
-    assert await _available(client, admin_token, fixture) == stock_before
+    # Проведення лише резервує місце; на полицю товар потрапляє з підтвердженням кроку
+    assert await _available(client, admin_token, fixture) == stock_before + Decimal("5")
+    order = await client.get(f"{INBOUND}/{order_id}", headers=auth(admin_token))
+    assert order.json()["order_status"] == "completed"
 
 
-async def test_step_cannot_be_completed_without_scan(client: AsyncClient):
+async def test_step_cannot_be_completed_without_scans(client: AsyncClient):
     admin_token = await login(client, ADMIN)
     fixture = await _fixture(client, admin_token)
     order_id = await _completed_inbound(client, admin_token, fixture)
     task = await _create_task(client, admin_token, order_id)
     step = task["steps"][0]
+    step_url = f"{TASKS}/{task['task_id']}/steps/{step['step_id']}"
 
-    # Прибираємо підказку полиці, щоб крок вимагав сканування
+    no_scans = await client.post(f"{step_url}/complete", headers=auth(admin_token), json={})
+    assert no_scans.status_code == 409, no_scans.text
+    assert "LPN" in no_scans.json()["detail"]
+
+    accepted = await client.post(f"{step_url}/lpn", headers=auth(admin_token), json={"qr": step["lpn_qr"]})
+    assert accepted.status_code == 200, accepted.text
+
+    no_shelf = await client.post(f"{step_url}/complete", headers=auth(admin_token), json={})
+    assert no_shelf.status_code == 409, no_shelf.text
+    assert "полиці" in no_shelf.json()["detail"]
+    assert await _available(client, admin_token, fixture) == Decimal("0")
+
+
+async def test_lpn_step_without_target_shelf_does_not_take_scanned_one(client: AsyncClient):
+    """Крок з LPN ставиться лише на зарезервовану полицю; іншу полицю сканування не призначає."""
+    admin_token = await login(client, ADMIN)
+    fixture = await _fixture(client, admin_token)
+    order_id = await _completed_inbound(client, admin_token, fixture)
+    task = await _create_task(client, admin_token, order_id)
+    step = task["steps"][0]
+    step_url = f"{TASKS}/{task['task_id']}/steps/{step['step_id']}"
+
     async with async_session_maker() as session:
         from app.tasks.models import WarehouseTaskStep
 
@@ -318,41 +362,18 @@ async def test_step_cannot_be_completed_without_scan(client: AsyncClient):
         db_step.target_shelf_id = None
         await session.commit()
 
-    response = await client.post(
-        f"{TASKS}/{task['task_id']}/steps/{step['step_id']}/complete",
-        headers=auth(admin_token),
-        json={},
-    )
-    assert response.status_code == 409, response.text
-    assert "відскануйте" in response.json()["detail"]
-
-
-async def test_scan_sets_shelf_when_task_has_no_hint(client: AsyncClient):
-    admin_token = await login(client, ADMIN)
-    fixture = await _fixture(client, admin_token)
-    order_id = await _completed_inbound(client, admin_token, fixture)
-    task = await _create_task(client, admin_token, order_id)
-    step = task["steps"][0]
-
-    async with async_session_maker() as session:
-        from app.tasks.models import WarehouseTaskStep
-
-        db_step = await session.get(WarehouseTaskStep, step["step_id"])
-        assert db_step is not None
-        db_step.target_shelf_id = None
-        await session.commit()
+    accepted = await client.post(f"{step_url}/lpn", headers=auth(admin_token), json={"qr": step["lpn_qr"]})
+    assert accepted.status_code == 200, accepted.text
 
     chosen_shelf_id = fixture["racks"][1]["shelf_ids"][0]
     response = await client.post(
-        f"{TASKS}/{task['task_id']}/steps/{step['step_id']}/scan",
-        headers=auth(admin_token),
-        json={"qr": await _shelf_qr(chosen_shelf_id)},
+        f"{step_url}/scan", headers=auth(admin_token), json={"qr": await _shelf_qr(chosen_shelf_id)}
     )
-    assert response.status_code == 200, response.text
-    assert response.json()["shelf_id"] == chosen_shelf_id
+    assert response.status_code == 409, response.text
 
     details = await client.get(f"{TASKS}/{task['task_id']}", headers=auth(admin_token))
-    assert details.json()["steps"][0]["target_shelf_id"] == chosen_shelf_id
+    assert details.json()["steps"][0]["target_shelf_id"] is None
+    assert details.json()["steps"][0]["shelf_confirmed_at"] is None
 
 
 async def test_completed_task_cannot_be_started_again(client: AsyncClient):
@@ -362,11 +383,7 @@ async def test_completed_task_cannot_be_started_again(client: AsyncClient):
     task = await _create_task(client, token, order_id)
     step = task["steps"][0]
 
-    await client.post(
-        f"{TASKS}/{task['task_id']}/steps/{step['step_id']}/scan",
-        headers=auth(token),
-        json={"qr": await _shelf_qr(step["target_shelf_id"])},
-    )
+    await scan_step(client, token, task["task_id"], step)
     completed = await client.post(
         f"{TASKS}/{task['task_id']}/steps/{step['step_id']}/complete",
         headers=auth(token),
@@ -376,6 +393,102 @@ async def test_completed_task_cannot_be_started_again(client: AsyncClient):
 
     again = await client.post(f"{TASKS}/{task['task_id']}/start", headers=auth(token))
     assert again.status_code == 409, again.text
+
+
+# ── Сканування LPN ──────────────────────────────────────────────────────────
+
+
+async def test_lpn_scan_is_idempotent_and_recorded(client: AsyncClient):
+    token = await login(client, ADMIN)
+    fixture = await _fixture(client, token)
+    order_id = await _completed_inbound(client, token, fixture)
+    task = await _create_task(client, token, order_id)
+    step = task["steps"][0]
+    step_url = f"{TASKS}/{task['task_id']}/steps/{step['step_id']}"
+
+    first = await client.post(f"{step_url}/lpn", headers=auth(token), json={"qr": step["lpn_qr"]})
+    assert first.status_code == 200, first.text
+    again = await client.post(f"{step_url}/lpn", headers=auth(token), json={"qr": step["lpn_qr"]})
+    assert again.status_code == 200, again.text
+    assert again.json()["lpn_accepted_at"] == first.json()["lpn_accepted_at"]
+
+    details = (await client.get(f"{TASKS}/{task['task_id']}", headers=auth(token))).json()
+    assert details["task_status"] == "in_progress"
+    db_step = details["steps"][0]
+    assert db_step["lpn_status"] == "received"
+    assert db_step["lpn_accepted_at"] is not None
+    assert db_step["shelf_confirmed_at"] is None
+
+    shelf = await client.post(f"{step_url}/scan", headers=auth(token), json={"qr": step["target_shelf_qr"]})
+    assert shelf.status_code == 200, shelf.text
+    details = (await client.get(f"{TASKS}/{task['task_id']}", headers=auth(token))).json()
+    assert details["steps"][0]["shelf_confirmed_at"] is not None
+
+
+async def test_lpn_scan_rejects_foreign_shelf_and_unknown_codes(client: AsyncClient):
+    token = await login(client, ADMIN)
+    fixture = await _fixture(client, token)
+    task = await _create_task(client, token, await _completed_inbound(client, token, fixture))
+    other_task = await _create_task(client, token, await _completed_inbound(client, token, fixture, quantity="2"))
+    step = task["steps"][0]
+    foreign_qr = other_task["steps"][0]["lpn_qr"]
+    step_url = f"{TASKS}/{task['task_id']}/steps/{step['step_id']}"
+
+    foreign = await client.post(f"{step_url}/lpn", headers=auth(token), json={"qr": foreign_qr})
+    assert foreign.status_code == 409, foreign.text
+    assert step["lpn_qr"] in foreign.json()["detail"]
+    assert foreign_qr in foreign.json()["detail"]
+
+    shelf = await client.post(f"{step_url}/lpn", headers=auth(token), json={"qr": step["target_shelf_qr"]})
+    assert shelf.status_code == 409, shelf.text
+    assert "Спершу відскануйте LPN" in shelf.json()["detail"]
+
+    unknown = await client.post(f"{step_url}/lpn", headers=auth(token), json={"qr": "LPN-DOES-NOT-EXIST"})
+    assert unknown.status_code == 404, unknown.text
+
+    details = (await client.get(f"{TASKS}/{task['task_id']}", headers=auth(token))).json()
+    assert details["steps"][0]["lpn_accepted_at"] is None
+    assert details["steps"][0]["lpn_status"] == "planned"
+
+
+async def test_scans_are_rejected_for_canceled_task(client: AsyncClient):
+    token = await login(client, ADMIN)
+    fixture = await _fixture(client, token)
+    order_id = await _completed_inbound(client, token, fixture)
+    task = await _create_task(client, token, order_id)
+    step = task["steps"][0]
+    step_url = f"{TASKS}/{task['task_id']}/steps/{step['step_id']}"
+
+    canceled = await client.patch(f"{INBOUND}/{order_id}", headers=auth(token), json={"order_status": "canceled"})
+    assert canceled.status_code == 200, canceled.text
+
+    for action, qr in (("lpn", step["lpn_qr"]), ("scan", step["target_shelf_qr"])):
+        response = await client.post(f"{step_url}/{action}", headers=auth(token), json={"qr": qr})
+        assert response.status_code == 409, (action, response.text)
+    complete = await client.post(f"{step_url}/complete", headers=auth(token), json={})
+    assert complete.status_code == 409, complete.text
+
+
+async def test_step_cannot_be_completed_twice(client: AsyncClient):
+    token = await login(client, ADMIN)
+    fixture = await _fixture(client, token)
+    # Два кроки, щоб після першого підтвердження завдання лишалося відкритим
+    order_id = await _completed_inbound(client, token, fixture, quantity="50")
+    task = await _create_task(client, token, order_id)
+    assert len(task["steps"]) >= 2
+    step = task["steps"][0]
+    step_url = f"{TASKS}/{task['task_id']}/steps/{step['step_id']}"
+
+    await scan_step(client, token, task["task_id"], step)
+    first = await client.post(f"{step_url}/complete", headers=auth(token), json={})
+    assert first.status_code == 200, first.text
+    stock_after_first = await _available(client, token, fixture)
+
+    second = await client.post(f"{step_url}/complete", headers=auth(token), json={})
+    assert second.status_code == 409, second.text
+    rescan = await client.post(f"{step_url}/lpn", headers=auth(token), json={"qr": step["lpn_qr"]})
+    assert rescan.status_code == 409, rescan.text
+    assert await _available(client, token, fixture) == stock_after_first
 
 
 # ── Пріоритезація кроків ────────────────────────────────────────────────────

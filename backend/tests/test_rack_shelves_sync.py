@@ -14,6 +14,7 @@ from tests.utils import (
     create_supplier,
     create_warehouse_with_racks,
     login,
+    post_and_put_away,
     unique,
 )
 
@@ -153,8 +154,7 @@ async def test_fewer_shelves_removes_empty_ones_but_never_stock(client: AsyncCli
         },
     )
     assert order.status_code == 201, order.text
-    posted = await client.post(f"{INBOUND}/{order.json()['inbound_order_id']}/post", headers=auth(token))
-    assert posted.status_code == 200, posted.text
+    await post_and_put_away(client, token, order.json()["inbound_order_id"])
 
     loaded = {code for code, s in (await _shelves(client, token, warehouse_id, "A")).items() if s["is_occupied"]}
     stock = await client.get(
