@@ -536,8 +536,9 @@ async def complete_warehouse_task(
         step.id: step for step in task.steps
     }
 
-    # Resolve final (actual_quantity, target_shelf_id) per step
-    resolved_step_updates: dict[int, tuple[Decimal, int | None]] = {}
+    # Track ONLY steps transitioning to COMPLETED in this call to prevent double-counting stock
+    newly_completed_updates: dict[int, tuple[Decimal, int | None]] = {}
+    shelves_to_validate: set[int] = set()
 
     if data.steps is not None:
         submitted_step_ids: set[int] = {item.step_id for item in data.steps}
@@ -549,6 +550,11 @@ async def complete_warehouse_task(
 
         for item in data.steps:
             step = steps_by_id[item.step_id]
+            if step.step_status == TaskStepStatus.COMPLETED:
+                raise TaskCompletionValidationError(
+                    f"Step #{step.id} is already completed and cannot be modified"
+                )
+            
             resolved_shelf_id = (
                 item.target_shelf_id
                 if item.target_shelf_id is not None
@@ -559,7 +565,13 @@ async def complete_warehouse_task(
                     f"Target shelf ID is required for step #{step.id} "
                     f"when actual_quantity > 0"
                 )
-            resolved_step_updates[step.id] = (item.actual_quantity, resolved_shelf_id)
+            
+            if resolved_shelf_id is not None:
+                shelves_to_validate.add(resolved_shelf_id)
+            
+            newly_completed_updates[step.id] = (
+                item.actual_quantity, resolved_shelf_id
+            )
 
         # Ensure any steps omitted from payload were already completed beforehand
         unsubmitted_step_ids: set[int] = set(steps_by_id.keys()) - submitted_step_ids
@@ -577,10 +589,6 @@ async def complete_warehouse_task(
                 raise TaskCompletionValidationError(
                     f"Completed step #{omitted_step.id} is missing target_shelf_id"
                 )
-            resolved_step_updates[omitted_step.id] = (
-                omitted_step.actual_quantity,
-                omitted_step.target_shelf_id,
-            )
     else:
         for step in task.steps:
             if step.step_status == TaskStepStatus.COMPLETED:
@@ -591,18 +599,18 @@ async def complete_warehouse_task(
                     raise TaskCompletionValidationError(
                         f"Step #{step.id} is missing target_shelf_id"
                     )
-                resolved_step_updates[step.id] = (
-                    step.actual_quantity,
-                    step.target_shelf_id,
-                )
-            elif data.confirm_planned_quantities:
+                continue
+
+            if data.confirm_planned_quantities:
                 if step.target_shelf_id is None:
                     raise TaskCompletionValidationError(
                         f"Cannot auto-confirm step #{step.id}: target_shelf_id is not assigned"
                     )
-                resolved_step_updates[step.id] = (
-                    step.planned_quantity,
-                    step.target_shelf_id,
+                if step.planned_quantity > Decimal("0.00"):
+                    shelves_to_validate.add(step.target_shelf_id)
+                
+                newly_completed_updates[step.id] = (
+                    step.planned_quantity, step.target_shelf_id,
                 )
             else:
                 raise TaskCompletionValidationError(
@@ -611,15 +619,9 @@ async def complete_warehouse_task(
                 )
 
     # 4. Validate and lock all target shelves in deterministic ID order (prevents deadlocks)
-    required_shelf_ids: set[int] = {
-        shelf_id
-        for actual_qty, shelf_id in resolved_step_updates.values()
-        if actual_qty > Decimal("0.00") and shelf_id is not None
-    }
-
     locked_shelves_by_id: dict[int, Shelf] = {}
-    if required_shelf_ids:
-        sorted_shelf_ids: list[int] = sorted(required_shelf_ids)
+    if shelves_to_validate:
+        sorted_shelf_ids: list[int] = sorted(shelves_to_validate)
         shelves_stmt = (
             select(Shelf)
             .join(Rack, Shelf.rack_id == Rack.id)
@@ -634,7 +636,7 @@ async def complete_warehouse_task(
         locked_shelves = (await session.scalars(shelves_stmt)).all()
         locked_shelves_by_id = {shelf.id: shelf for shelf in locked_shelves}
 
-        invalid_shelf_ids: set[int] = required_shelf_ids - set(locked_shelves_by_id.keys())
+        invalid_shelf_ids: set[int] = shelves_to_validate - set(locked_shelves_by_id.keys())
         if invalid_shelf_ids:
             raise TaskCompletionValidationError(
                 f"Target shelves {sorted(invalid_shelf_ids)} were not found, "
@@ -643,7 +645,7 @@ async def complete_warehouse_task(
 
     # 5. Aggregate placed quantities per (shelf_id, product_id) and update StockItem rows
     stock_deltas: dict[tuple[int, int], Decimal] = defaultdict(lambda: Decimal("0.00"))
-    for step_id, (actual_qty, shelf_id) in resolved_step_updates.items():
+    for step_id, (actual_qty, shelf_id) in newly_completed_updates.items():
         if actual_qty > Decimal("0.00") and shelf_id is not None:
             step = steps_by_id[step_id]
             stock_deltas[(shelf_id, step.product_id)] += actual_qty
@@ -651,7 +653,7 @@ async def complete_warehouse_task(
     if stock_deltas:
         target_product_ids: list[int] = sorted({pid for _, pid in stock_deltas.keys()})
         target_stock_shelf_ids: list[int] = sorted({sid for sid, _ in stock_deltas.keys()})
-
+        
         existing_stock_stmt = (
             select(StockItem)
             .where(
@@ -662,33 +664,32 @@ async def complete_warehouse_task(
             .with_for_update(of=StockItem)
         )
         existing_stock_rows = (await session.scalars(existing_stock_stmt)).all()
-
+        
         stock_by_pair: dict[tuple[int, int], StockItem] = {}
         for stock_row in existing_stock_rows:
             pair = (stock_row.shelf_id, stock_row.product_id)
             if pair not in stock_by_pair:
                 stock_by_pair[pair] = stock_row
-
-        for (shelf_id, product_id), delta_qty in sorted(stock_deltas.items()):
+        
+        for (shelf_id, product_id), delta_quantity in sorted(stock_deltas.items()):
             existing_stock = stock_by_pair.get((shelf_id, product_id))
-            if existing_stock is not None:
-                existing_stock.quantity = existing_stock.quantity + delta_qty
-            else:
+            if existing_stock is None:
                 session.add(
                     StockItem(
                         product_id=product_id,
                         shelf_id=shelf_id,
-                        quantity=delta_qty,
+                        quantity=delta_quantity,
                     )
                 )
-
+        
+        for shelf_id in {sid for sid, _ in stock_deltas.keys()}:
             shelf_obj = locked_shelves_by_id.get(shelf_id)
-            if shelf_obj is not None and hasattr(shelf_obj, "is_occupied"):
+            if shelf_obj is not None:
                 shelf_obj.is_occupied = True
-
+            
     # 6. Persist step and task completion states
     now: datetime = datetime.now(timezone.utc)
-    for step_id, (actual_qty, shelf_id) in resolved_step_updates.items():
+    for step_id, (actual_qty, shelf_id) in newly_completed_updates.items():
         step = steps_by_id[step_id]
         step.actual_quantity = actual_qty
         if shelf_id is not None:
