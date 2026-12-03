@@ -475,6 +475,13 @@
   font-size: 14px;
 }
 
+.actionsLeft {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
 .actionsRight {
   display: flex;
   flex-wrap: wrap;
@@ -536,6 +543,7 @@
   }
 
   .actions,
+  .actionsLeft,
   .actionsRight {
     flex-direction: column;
     align-items: stretch;
@@ -593,4 +601,50 @@
 
 .planShelf {
   font-weight: 600;
+}
+
+/* Кроки завдання комірника: LPN, товар, цільова полиця, стан */
+.stepTable {
+  width: 100%;
+  margin-top: 6px;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.stepTable th {
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--color-border);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--color-muted);
+  text-align: left;
+}
+
+.stepTable td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--color-border);
+  font-variant-numeric: tabular-nums;
+}
+
+.stepState {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: var(--radius-md);
+  background: var(--color-neutral-bg);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.stepState_accepted {
+  background: #f0eba8;
+}
+
+.stepState_stored {
+  background: var(--color-success-bg);
+  color: var(--color-success-text);
+}
+
+.stepState_canceled {
+  color: var(--color-muted);
+  text-decoration: line-through;
 }

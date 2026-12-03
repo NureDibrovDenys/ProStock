@@ -8,6 +8,7 @@ import { getCounterparties } from '../api/directories';
 import {
   ORDER_STATUS_LABELS,
   PACKAGE_LABELS,
+  cancelInboundOrder,
   checkInboundCapacity,
   createInboundOrder,
   getInboundOrder,
@@ -30,8 +31,10 @@ import {
   type ShelfPlacement,
   type TaskStatus,
   type WarehouseTask,
+  type WarehouseTaskStep,
 } from '../api/types';
 import { Button } from '../components/Button';
+import { ConfirmDialog } from '../components/ConfirmDialog';
 import { ProductPicker } from '../components/ProductPicker';
 import { ErrorState, LoadingState } from '../components/ui';
 import { useCurrentWarehouse } from '../hooks/useCurrentWarehouse';
@@ -290,14 +293,30 @@ function InboundOrderForm({ order, products }: { order: InboundOrder | null; pro
       toast.success(
         `Накладну ${inboundNumber(result.order_id)} проведено` +
           (shelves ? ` - місце зарезервовано на ${shelves} ${plural(shelves, ['полиці', 'полицях', 'полицях'])}` : '') +
-          '. Товар очікує розміщення: створіть завдання комірнику.',
+          '. Надрукуйте LPN-етикетки і створіть завдання комірнику.',
       );
-      navigate('/orders');
+      // Лишаємося на накладній: тут друк етикеток і створення завдання
+      if (!order) navigate(`/orders/inbound/${result.order_id}/edit`, { replace: true });
+      window.scrollTo({ top: 0, behavior: 'smooth' });
     },
     onError: (error) => {
       if (error instanceof Error && error.message === 'VALIDATION') return;
     },
   });
+
+  const [confirmCancel, setConfirmCancel] = useState(false);
+  const cancelMutation = useMutation({
+    mutationFn: () => cancelInboundOrder((order as InboundOrder).inbound_order_id),
+    onSuccess: (canceled) => {
+      setConfirmCancel(false);
+      void queryClient.invalidateQueries({ queryKey: ['inbound-orders'] });
+      void queryClient.invalidateQueries({ queryKey: ['orders'] });
+      void queryClient.invalidateQueries({ queryKey: ['order-task', canceled.inbound_order_id] });
+      void queryClient.invalidateQueries({ queryKey: ['tasks'] });
+      toast.success(`Накладну ${inboundNumber(canceled.inbound_order_id)} скасовано, резерв полиць звільнено`);
+    },
+  });
+  const canCancel = order !== null && CANCELABLE_STATUSES.includes(status);
 
   const capacityMutation = useMutation({
     mutationFn: (items: InboundOrderItemPayload[]) =>
@@ -674,9 +693,16 @@ function InboundOrderForm({ order, products }: { order: InboundOrder | null; pro
 
       {}
       <div className={cx(styles.card, styles.actions)}>
-        <Button variant="cancel" onClick={() => navigate('/orders')}>
-          Скасувати
-        </Button>
+        <div className={styles.actionsLeft}>
+          <Button variant="secondary" onClick={() => navigate('/orders')}>
+            До списку
+          </Button>
+          {canCancel && (
+            <Button variant="cancel" onClick={() => setConfirmCancel(true)}>
+              Скасувати накладну
+            </Button>
+          )}
+        </div>
         <div className={styles.actionsRight}>
           {doesNotFit && (
             <span className={styles.blocked}>
@@ -715,6 +741,29 @@ function InboundOrderForm({ order, products }: { order: InboundOrder | null; pro
           </Button>
         </div>
       </div>
+
+      {confirmCancel && order && (
+        <ConfirmDialog
+          title="Скасувати накладну?"
+          message={`Накладну ${inboundNumber(order.inbound_order_id)} буде скасовано разом із завданням комірника.`}
+          details="Зарезервоване на полицях місце звільниться, LPN-етикетки стануть недійсними. Якщо частину товару вже поставлено на полиці, скасувати не вийде."
+          confirmLabel="Скасувати накладну"
+          busyLabel="Скасування…"
+          busy={cancelMutation.isPending}
+          error={
+            cancelMutation.isError
+              ? cancelMutation.error instanceof ApiError
+                ? cancelMutation.error.message
+                : 'Не вдалося скасувати накладну'
+              : null
+          }
+          onConfirm={() => cancelMutation.mutate()}
+          onClose={() => {
+            setConfirmCancel(false);
+            cancelMutation.reset();
+          }}
+        />
+      )}
     </form>
   );
 }
@@ -876,11 +925,31 @@ const TASK_STATUS_LABELS: Record<TaskStatus, string> = {
 /** Проведена накладна: є LPN-етикетки і (можливо) завдання комірника. */
 const POSTED_STATUSES: OrderStatus[] = ['in_progress', 'ready', 'completed'];
 
-const STEP_STATUS_LABELS: Record<WarehouseTask['steps'][number]['step_status'], string> = {
-  pending: 'очікує',
-  completed: 'виконано',
+/** Проведену накладну можна скасувати, поки товар не почали ставити на полиці (перевіряє сервер). */
+const CANCELABLE_STATUSES: OrderStatus[] = ['in_progress', 'ready'];
+
+type StepState = 'waiting' | 'accepted' | 'stored' | 'canceled';
+
+const STEP_STATE_LABELS: Record<StepState, string> = {
+  waiting: 'очікує',
+  accepted: 'прийнято',
+  stored: 'на полиці',
   canceled: 'скасовано',
 };
+
+/** Де зараз товар кроку: чекає комірника, LPN прийнято (у дорозі до полиці) або вже на полиці. */
+function stepState(step: WarehouseTaskStep): StepState {
+  if (step.step_status === 'canceled') return 'canceled';
+  if (step.step_status === 'completed') return 'stored';
+  if (step.lpn_accepted_at) return 'accepted';
+  return 'waiting';
+}
+
+const stepShelf = (step: WarehouseTaskStep) =>
+  step.target_shelf_code ? [step.target_rack_code, step.target_shelf_code].filter(Boolean).join(' · ') : '—';
+
+const isTaskActive = (task: WarehouseTask | undefined) =>
+  task !== undefined && task.task_status !== 'completed' && task.task_status !== 'canceled';
 
 /** Дія менеджера: сформувати завдання комірника з проведеної накладної та бачити його статус. */
 function OrderTaskPanel({ orderId }: { orderId: number }) {
@@ -889,7 +958,24 @@ function OrderTaskPanel({ orderId }: { orderId: number }) {
     queryKey: ['order-task', orderId],
     queryFn: () => getInboundOrderTask(orderId),
     retry: false,
+    // Поки комірник сканує, менеджер бачить прогрес без перезавантаження
+    refetchInterval: (query) => (isTaskActive(query.state.data) ? 15_000 : false),
   });
+
+  // Накладна завершується разом з останнім кроком: оновлюємо її статус і LPN-етикетки
+  const taskStatus = taskQuery.data?.task_status;
+  const storedSteps = taskQuery.data?.steps.filter((s) => s.step_status === 'completed').length ?? 0;
+  const acceptedSteps = taskQuery.data?.steps.filter((s) => s.lpn_accepted_at).length ?? 0;
+  const progress = taskStatus === undefined ? null : `${taskStatus}:${acceptedSteps}:${storedSteps}`;
+  const seenProgress = useRef(progress);
+  useEffect(() => {
+    if (progress === null || seenProgress.current === null || progress === seenProgress.current) {
+      seenProgress.current = progress;
+      return;
+    }
+    seenProgress.current = progress;
+    void queryClient.invalidateQueries({ queryKey: ['inbound-orders', orderId] });
+  }, [queryClient, orderId, progress]);
   const createTask = useMutation({
     mutationFn: () => createTaskFromInboundOrder(orderId),
     onSuccess: (task) => {
@@ -935,17 +1021,35 @@ function OrderTaskPanel({ orderId }: { orderId: number }) {
             {task.assignees.length > 0 && ` · призначено: ${task.assignees.length}`}
           </p>
           {task.steps.length > 0 && (
-            <ol className={styles.planList}>
-              {task.steps.map((step) => (
-                <li key={step.step_id}>
-                  <span className={styles.planShelf}>{step.sku_code}</span>
-                  <span>
-                    {step.product_name} · {step.planned_quantity} од.
-                  </span>
-                  <span>{STEP_STATUS_LABELS[step.step_status]}</span>
-                </li>
-              ))}
-            </ol>
+            <table className={styles.stepTable}>
+              <thead>
+                <tr>
+                  <th scope="col">LPN</th>
+                  <th scope="col">Товар</th>
+                  <th scope="col">Полиця</th>
+                  <th scope="col">Стан</th>
+                </tr>
+              </thead>
+              <tbody>
+                {task.steps.map((step) => {
+                  const state = stepState(step);
+                  return (
+                    <tr key={step.step_id}>
+                      <td className={styles.planShelf}>{step.lpn_qr ?? '—'}</td>
+                      <td>
+                        {step.product_name} · {quantityFormat.format(Number(step.planned_quantity))} од.
+                      </td>
+                      <td>{stepShelf(step)}</td>
+                      <td>
+                        <span className={cx(styles.stepState, styles[`stepState_${state}`])}>
+                          {STEP_STATE_LABELS[state]}
+                        </span>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
           )}
         </>
       )}

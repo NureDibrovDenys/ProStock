@@ -587,12 +587,23 @@ export interface WarehouseTaskStep {
   product_name: string;
   sku_code: string;
   target_shelf_id: number | null;
+  target_shelf_code: string | null;
+  target_shelf_qr: string | null;
+  target_rack_code: string | null;
   completed_by_user_id: number | null;
   planned_quantity: string;
   actual_quantity: string;
   package_type: string;
   step_status: TaskStepStatus;
   step_order: number;
+  /** Один крок - один LPN-контейнер. */
+  lpn_container_id: number | null;
+  lpn_qr: string | null;
+  lpn_status: LpnStatus | null;
+  /** Коли комірник відсканував LPN. */
+  lpn_accepted_at: string | null;
+  /** Коли комірник відсканував QR цільової полиці. */
+  shelf_confirmed_at: string | null;
 }
 
 export interface WarehouseTaskAssignee {
@@ -634,6 +645,12 @@ export interface TaskScanResult {
 }
 
 
+/**
+ * Де зараз LPN-контейнер: planned - місце зарезервоване, received - комірник
+ * відсканував контейнер, stored - стоїть на полиці, canceled - накладну скасовано.
+ */
+export type LpnStatus = 'planned' | 'received' | 'stored' | 'canceled';
+
 /** LPN-контейнер (етикетка) з проведеної прихідної накладної. */
 export interface LpnContainer {
   lpn_container_id: number;
@@ -644,5 +661,6 @@ export interface LpnContainer {
   rack_code: string | null;
   product_name: string;
   sku_code: string;
+  status: LpnStatus;
   created_at: string;
 }
