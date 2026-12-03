@@ -9,6 +9,7 @@ from app.routers.map import _check_warehouse_access
 from app.tasks import crud as task_service
 from app.tasks.models import WarehouseTask
 from app.tasks.schemas import (
+    LpnScanResponse,
     PutawayTaskCreate,
     WarehouseTaskAssigneeResponse,
     WarehouseTaskQueueItemResponse,
@@ -478,6 +479,60 @@ async def start_task(
             detail=str(error),
         ) from error
     return _task_to_response(task)
+
+
+@warehouse_tasks_router.post(
+    "/{task_id}/steps/{step_id}/lpn",
+    response_model=LpnScanResponse,
+    summary="Прийняти LPN-контейнер кроку розміщення",
+    description=(
+        "Перше сканування кроку: QR має збігатися з LPN кроку. "
+        "Після цього можна сканувати QR цільової полиці. "
+        "Повторне сканування того самого LPN повертає 200."
+    ),
+)
+async def accept_lpn(
+    task_id: int = Path(..., gt=0),
+    step_id: int = Path(..., gt=0),
+    data: StepScanRequest = Body(...),
+    current_user: dict = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+) -> LpnScanResponse:
+    task: WarehouseTask = await _load_task(session, task_id)
+    _check_warehouse_access(current_user, task.warehouse_id)
+    _ensure_storekeeper_can_work(current_user, task)
+
+    try:
+        result = await task_service.accept_lpn(session, task, step_id, data.qr)
+    except (task_service.StepNotFoundError, task_service.LpnQrNotFoundError) as error:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(error),
+        ) from error
+    except (task_service.LpnMismatchError, task_service.StepStateError) as error:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(error),
+        ) from error
+
+    step = result.step
+    return LpnScanResponse(
+        task_id=task.id,
+        step_id=step.id,
+        step_status=step.step_status,
+        lpn_container_id=result.container.id,
+        lpn_qr=result.container.qr,
+        lpn_status=result.container.status,
+        lpn_accepted_at=step.lpn_accepted_at,
+        product_id=step.product_id,
+        product_name=step.product.name if step.product else "",
+        sku_code=step.product.sku_code if step.product else "",
+        planned_quantity=step.planned_quantity,
+        package_type=step.package_type,
+        target_shelf_id=step.target_shelf_id,
+        target_shelf_code=result.target_shelf.code if result.target_shelf else None,
+        target_rack_code=result.target_rack_code,
+    )
 
 
 @warehouse_tasks_router.post(

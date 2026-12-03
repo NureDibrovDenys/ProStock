@@ -129,6 +129,11 @@ async def test_step_by_step_completion_does_not_double_stock(client: AsyncClient
 
     worker = await login(client, await _create_storekeeper(client, admin, fx["warehouse_id"]))
     assert (await client.post(f"{TASKS}/{task['task_id']}/start", headers=auth(worker))).status_code == 200
+    lpn = await client.post(
+        f"{TASKS}/{task['task_id']}/steps/{step['step_id']}/lpn",
+        headers=auth(worker), json={"qr": step["lpn_qr"]},
+    )
+    assert lpn.status_code == 200, lpn.text
     scan = await client.post(
         f"{TASKS}/{task['task_id']}/steps/{step['step_id']}/scan",
         headers=auth(worker), json={"qr": await _shelf_qr(step["target_shelf_id"])},

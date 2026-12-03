@@ -142,6 +142,26 @@ class StepScanResponse(BaseModel):
     next_step_id: int | None
 
 
+class LpnScanResponse(BaseModel):
+    """LPN прийнято: що в контейнері і куди його нести."""
+
+    task_id: int
+    step_id: int
+    step_status: TaskStepStatus
+    lpn_container_id: int
+    lpn_qr: str
+    lpn_status: LpnStatus
+    lpn_accepted_at: datetime
+    product_id: int
+    product_name: str
+    sku_code: str
+    planned_quantity: Decimal
+    package_type: str
+    target_shelf_id: int | None
+    target_shelf_code: str | None
+    target_rack_code: str | None
+
+
 class StepCompleteRequest(BaseModel):
     """Підтвердження кроку розміщення."""
 

@@ -24,6 +24,7 @@ from tests.utils import (
     create_warehouse_with_racks,
     login,
     put_away_task,
+    scan_step,
     unique,
 )
 
@@ -124,7 +125,7 @@ async def test_order_status_follows_posting_task_and_put_away(client: AsyncClien
 
     first = task["steps"][0]
     step_url = f"{TASKS}/{task['task_id']}/steps/{first['step_id']}"
-    assert (await client.post(f"{step_url}/scan", headers=auth(token), json={"qr": first["target_shelf_qr"]})).status_code == 200
+    await scan_step(client, token, task["task_id"], first)
     assert (await client.post(f"{step_url}/complete", headers=auth(token), json={})).status_code == 200
     # Один крок із двох: товар частково на полицях, накладна ще не завершена
     assert await _available(client, token, fixture) == Decimal(first["planned_quantity"])
@@ -213,7 +214,7 @@ async def test_order_with_goods_on_shelf_cannot_be_canceled(client: AsyncClient)
 
     step = task["steps"][0]
     step_url = f"{TASKS}/{task['task_id']}/steps/{step['step_id']}"
-    await client.post(f"{step_url}/scan", headers=auth(token), json={"qr": step["target_shelf_qr"]})
+    await scan_step(client, token, task["task_id"], step)
     assert (await client.post(f"{step_url}/complete", headers=auth(token), json={})).status_code == 200
 
     response = await client.patch(url, headers=auth(token), json={"order_status": "canceled"})
@@ -255,7 +256,7 @@ async def test_partial_quantity_is_rejected(client: AsyncClient):
     task = await _task(client, token, url)
     step = task["steps"][0]
     step_url = f"{TASKS}/{task['task_id']}/steps/{step['step_id']}"
-    await client.post(f"{step_url}/scan", headers=auth(token), json={"qr": step["target_shelf_qr"]})
+    await scan_step(client, token, task["task_id"], step)
 
     response = await client.post(f"{step_url}/complete", headers=auth(token), json={"actual_quantity": 3})
 

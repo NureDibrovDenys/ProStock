@@ -98,8 +98,18 @@ async def create_product(
     assert response.status_code == 201, response.text
     return response.json()["product_id"]
 
+async def scan_step(client: AsyncClient, token: str, task_id: int, step: dict) -> None:
+    """Обидва сканування кроку в правильному порядку: LPN, потім QR цільової полиці."""
+
+    url = f"{API}/tasks/{task_id}/steps/{step['step_id']}"
+    accepted = await client.post(f"{url}/lpn", headers=auth(token), json={"qr": step["lpn_qr"]})
+    assert accepted.status_code == 200, accepted.text
+    scanned = await client.post(f"{url}/scan", headers=auth(token), json={"qr": step["target_shelf_qr"]})
+    assert scanned.status_code == 200, scanned.text
+
+
 async def put_away_task(client: AsyncClient, token: str, task: dict) -> dict:
-    """Проходить усі кроки завдання розміщення: скан QR полиці і підтвердження."""
+    """Проходить усі кроки завдання розміщення: скан LPN, скан QR полиці, підтвердження."""
 
     started = await client.post(f"{API}/tasks/{task['task_id']}/start", headers=auth(token))
     assert started.status_code == 200, started.text
@@ -108,8 +118,7 @@ async def put_away_task(client: AsyncClient, token: str, task: dict) -> dict:
         if step["step_status"] != "pending":
             continue
         url = f"{API}/tasks/{task['task_id']}/steps/{step['step_id']}"
-        scanned = await client.post(f"{url}/scan", headers=auth(token), json={"qr": step["target_shelf_qr"]})
-        assert scanned.status_code == 200, scanned.text
+        await scan_step(client, token, task["task_id"], step)
         completed = await client.post(f"{url}/complete", headers=auth(token), json={})
         assert completed.status_code == 200, completed.text
         task = completed.json()

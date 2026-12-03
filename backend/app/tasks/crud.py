@@ -736,6 +736,36 @@ class QrMismatchError(Exception):
         self.scanned_shelf_code = scanned_shelf.code
 
 
+class LpnQrNotFoundError(Exception):
+    def __init__(self, qr: str) -> None:
+        super().__init__(f"LPN з QR-кодом {qr!r} не знайдено")
+        self.qr = qr
+
+
+class LpnMismatchError(Exception):
+    """Відскановано LPN іншого кроку чи іншої накладної."""
+
+    def __init__(self, expected_qr: str, scanned_qr: str) -> None:
+        super().__init__(
+            "LPN не відповідає кроку: "
+            f"очікували {expected_qr}, відскановано {scanned_qr}"
+        )
+        self.expected_qr = expected_qr
+        self.scanned_qr = scanned_qr
+
+
+SCAN_LPN_FIRST: str = "Спершу відскануйте LPN"
+SCAN_SHELF_FIRST: str = "Спершу відскануйте QR полиці"
+
+
+@dataclass(slots=True, frozen=True)
+class LpnScanResult:
+    step: WarehouseTaskStep
+    container: LpnContainer
+    target_shelf: Shelf | None
+    target_rack_code: str | None
+
+
 async def list_warehouse_tasks(
     session: AsyncSession,
     *,
@@ -860,31 +890,126 @@ async def _next_pending_step(
     return pending[0] if pending else None
 
 
+def _ensure_task_open(task: WarehouseTask) -> None:
+    is_finished: bool = task.task_status in (TaskStatus.COMPLETED, TaskStatus.CANCELED)
+    if is_finished:
+        raise StepStateError(
+            f"Завдання вже у статусі {task.task_status.value}"
+        )
+
+
+def _ensure_step_pending(step: WarehouseTaskStep) -> None:
+    if step.step_status != TaskStepStatus.PENDING:
+        raise StepStateError(
+            f"Крок {step.id} вже у статусі {step.step_status.value}"
+        )
+
+
+def _mark_task_started(task: WarehouseTask) -> None:
+    if task.started_at is None:
+        task.started_at = datetime.now(tz=timezone.utc)
+    if task.task_status in (TaskStatus.NEW, TaskStatus.ASSIGNED):
+        task.task_status = TaskStatus.IN_PROGRESS
+
+
+async def _find_shelf_by_qr(
+    session: AsyncSession,
+    warehouse_id: int,
+    qr: str,
+) -> Shelf | None:
+    shelf_stmt = (
+        select(Shelf)
+        .join(Rack, Shelf.rack_id == Rack.id)
+        .where(
+            Shelf.qr == qr,
+            Rack.warehouse_id == warehouse_id,
+        )
+    )
+    return await session.scalar(shelf_stmt)
+
+
+async def accept_lpn(
+    session: AsyncSession,
+    task: WarehouseTask,
+    step_id: int,
+    qr: str,
+) -> LpnScanResult:
+    """Комірник сканує LPN кроку: контейнер прийнято, далі - QR полиці.
+
+    Повторне сканування того самого LPN нічого не змінює і не є помилкою.
+    """
+
+    _ensure_task_open(task)
+    step: WarehouseTaskStep = _find_step(task, step_id)
+    _ensure_step_pending(step)
+
+    if step.lpn_container_id is None:
+        raise StepStateError(
+            f"Крок {step_id} не має LPN-контейнера; відскануйте QR полиці"
+        )
+
+    container: LpnContainer | None = await session.scalar(
+        select(LpnContainer)
+        .where(LpnContainer.id == step.lpn_container_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if container is None:
+        raise StepStateError(f"LPN-контейнер кроку {step_id} не знайдено")
+
+    if qr != container.qr:
+        other: LpnContainer | None = await session.scalar(
+            select(LpnContainer).where(LpnContainer.qr == qr)
+        )
+        if other is not None:
+            raise LpnMismatchError(container.qr, qr)
+        if await _find_shelf_by_qr(session, task.warehouse_id, qr) is not None:
+            raise StepStateError(f"{SCAN_LPN_FIRST}, а потім QR полиці")
+        raise LpnQrNotFoundError(qr)
+
+    if step.lpn_accepted_at is None:
+        step.lpn_accepted_at = datetime.now(tz=timezone.utc)
+        if container.status == LpnStatus.PLANNED:
+            container.status = LpnStatus.RECEIVED
+        _mark_task_started(task)
+        await session.commit()
+
+    target_shelf: Shelf | None = None
+    rack_code: str | None = None
+    if step.target_shelf_id is not None:
+        target_shelf = await session.get(Shelf, step.target_shelf_id)
+        if target_shelf is not None:
+            rack: Rack | None = await session.get(Rack, target_shelf.rack_id)
+            rack_code = rack.code if rack else None
+
+    return LpnScanResult(
+        step=step,
+        container=container,
+        target_shelf=target_shelf,
+        target_rack_code=rack_code,
+    )
+
+
 async def scan_step(
     session: AsyncSession,
     task: WarehouseTask,
     step_id: int,
     qr: str,
 ) -> tuple[WarehouseTaskStep, Shelf, str, int | None]:
-    """Перевіряє QR полиці для кроку розміщення."""
+    """Перевіряє QR полиці для кроку розміщення.
 
+    Для кроку з LPN полицю сканують лише після LPN, і лише цільову.
+    """
+
+    _ensure_task_open(task)
     step: WarehouseTaskStep = _find_step(task, step_id)
+    _ensure_step_pending(step)
 
-    is_pending: bool = step.step_status == TaskStepStatus.PENDING
-    if not is_pending:
-        raise StepStateError(
-            f"Крок {step_id} вже у статусі {step.step_status.value}"
-        )
+    has_lpn: bool = step.lpn_container_id is not None
+    if has_lpn and step.lpn_accepted_at is None:
+        raise StepStateError(SCAN_LPN_FIRST)
 
-    shelf_stmt = (
-        select(Shelf)
-        .join(Rack, Shelf.rack_id == Rack.id)
-        .where(
-            Shelf.qr == qr,
-            Rack.warehouse_id == task.warehouse_id,
-        )
-    )
-    shelf: Shelf | None = await session.scalar(shelf_stmt)
+    shelf: Shelf | None = await _find_shelf_by_qr(session, task.warehouse_id, qr)
     if shelf is None:
         raise ShelfQrNotFoundError(qr)
 
@@ -894,7 +1019,14 @@ async def scan_step(
             raise QrMismatchError(expected, shelf)
 
     if step.target_shelf_id is None:
+        if has_lpn:
+            raise StepStateError(
+                f"Крок {step_id} не має цільової полиці; повідомте менеджера"
+            )
         step.target_shelf_id = shelf.id
+
+    if step.shelf_confirmed_at is None:
+        step.shelf_confirmed_at = datetime.now(tz=timezone.utc)
 
     await session.commit()
 
@@ -915,6 +1047,7 @@ async def complete_step(
     Коли всі кроки виконані, завдання закривається, а накладна стає «Завершено».
     """
 
+    _ensure_task_open(task)
     _find_step(task, step_id)
     # Блокуємо рядок кроку: два одночасні підтвердження не мають двічі покласти товар.
     step: WarehouseTaskStep = await session.scalar(
@@ -924,17 +1057,14 @@ async def complete_step(
         .execution_options(populate_existing=True)
     )
 
-    is_pending: bool = step.step_status == TaskStepStatus.PENDING
-    if not is_pending:
-        raise StepStateError(
-            f"Крок {step_id} вже у статусі {step.step_status.value}"
-        )
+    _ensure_step_pending(step)
 
-    has_no_target_shelf: bool = step.target_shelf_id is None
-    if has_no_target_shelf:
-        raise StepStateError(
-            "Спочатку відскануйте QR полиці для цього кроку"
-        )
+    if step.lpn_container_id is not None and step.lpn_accepted_at is None:
+        raise StepStateError(SCAN_LPN_FIRST)
+
+    has_no_shelf_scan: bool = step.target_shelf_id is None or step.shelf_confirmed_at is None
+    if has_no_shelf_scan:
+        raise StepStateError(SCAN_SHELF_FIRST)
 
     # Часткове розміщення поки не підтримується: кладемо рівно те, що в контейнері.
     planned: Decimal = Decimal(str(step.planned_quantity))
@@ -968,11 +1098,7 @@ async def complete_step(
     step.actual_quantity = planned
     step.completed_by_user_id = user_id
     step.step_status = TaskStepStatus.COMPLETED
-
-    if task.started_at is None:
-        task.started_at = datetime.now(tz=timezone.utc)
-    if task.task_status in (TaskStatus.NEW, TaskStatus.ASSIGNED):
-        task.task_status = TaskStatus.IN_PROGRESS
+    _mark_task_started(task)
 
     all_completed: bool = all(
         item.step_status == TaskStepStatus.COMPLETED for item in task.steps
