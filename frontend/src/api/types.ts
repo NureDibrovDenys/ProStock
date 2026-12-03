@@ -290,6 +290,8 @@ export interface Product {
   height: string;
   weight: string;
   min_stock_level: string | null;
+  /** Скільки одиниць товару в одній коробці; null - без поділу на коробки. */
+  units_per_package: number | null;
 }
 
 export interface ProductList {
@@ -311,6 +313,8 @@ export interface ProductPayload {
   height: number;
   weight: number;
   min_stock_level: number | null;
+  /** Ціле число > 0 саме числом: бекенд приймає поле в strict-режимі, рядок "10" дасть 422. */
+  units_per_package: number | null;
 }
 
 export type ProductSortField = 'product_id' | 'sku_code' | 'name' | 'weight' | 'min_stock_level';

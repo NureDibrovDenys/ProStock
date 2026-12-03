@@ -22,7 +22,11 @@ type FormState = {
   height: string;
   weight: string;
   min_stock_level: string;
+  units_per_package: string;
 };
+
+/** Верхня межа - лише захист від опечаток, бекенд обмежує тільки «> 0». */
+const MAX_UNITS_PER_PACKAGE = 100000;
 
 const EMPTY_FORM: FormState = {
   sku_code: '',
@@ -34,6 +38,7 @@ const EMPTY_FORM: FormState = {
   height: '',
   weight: '',
   min_stock_level: '',
+  units_per_package: '',
 };
 
 const FORM_FIELDS = Object.keys(EMPTY_FORM);
@@ -49,7 +54,15 @@ function toForm(product: Product): FormState {
     height: product.height,
     weight: product.weight,
     min_stock_level: product.min_stock_level ?? '',
+    units_per_package: product.units_per_package === null ? '' : String(product.units_per_package),
   };
+}
+
+/** Порожнє поле - null (без поділу на коробки); інакше ціле число або NaN, якщо введено не ціле. */
+function parseUnitsPerPackage(value: string): number | null {
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  return /^\d+$/.test(trimmed) ? Number(trimmed) : Number.NaN;
 }
 
 function parseNumber(value: string): number | null {
@@ -93,6 +106,13 @@ function validate(form: FormState, categories: Category[]): FieldErrors {
     const minStock = parseNumber(form.min_stock_level);
     if (minStock === null) errors.min_stock_level = 'Некоректне число';
     else if (minStock < 0) errors.min_stock_level = 'Не може бути відʼємним';
+  }
+
+  const unitsPerPackage = parseUnitsPerPackage(form.units_per_package);
+  if (unitsPerPackage !== null) {
+    if (Number.isNaN(unitsPerPackage)) errors.units_per_package = 'Вкажіть ціле число';
+    else if (unitsPerPackage <= 0) errors.units_per_package = 'Значення має бути більше 0';
+    else if (unitsPerPackage > MAX_UNITS_PER_PACKAGE) errors.units_per_package = 'Занадто велике значення';
   }
 
   return errors;
@@ -178,6 +198,7 @@ export function ProductFormModal({
       height: parseNumber(form.height)!,
       weight: parseNumber(form.weight)!,
       min_stock_level: parseNumber(form.min_stock_level),
+      units_per_package: parseUnitsPerPackage(form.units_per_package),
     };
     saveMutation.mutate(payload);
   };
@@ -388,6 +409,16 @@ export function ProductFormModal({
             onChange={(e) => update('min_stock_level', e.target.value)}
             error={errors.min_stock_level}
             hint="Порожнє поле - контроль залишку вимкнено"
+          />
+          <Input
+            label="Кількість в упаковці"
+            name="units_per_package"
+            inputMode="numeric"
+            placeholder="12"
+            value={form.units_per_package}
+            onChange={(e) => update('units_per_package', e.target.value)}
+            error={errors.units_per_package}
+            hint="Скільки одиниць у коробці: кожна коробка отримає свій LPN. Порожнє - без поділу"
           />
         </div>
 
