@@ -8,8 +8,14 @@ import pytest
 from app.stock import service
 
 
-def create_product(product_id=1, width="1", length="1",
-                   height="1", weight="10"):
+def create_product(
+    product_id=1,
+    width="1",
+    length="1",
+    height="1",
+    weight="10",
+    units_per_package=None,
+):
     return SimpleNamespace(
         id=product_id,
         name=f"Product {product_id}",
@@ -18,6 +24,7 @@ def create_product(product_id=1, width="1", length="1",
         length=Decimal(length),
         height=Decimal(height),
         weight=Decimal(weight),
+        units_per_package=units_per_package,
     )
 
 
@@ -259,3 +266,24 @@ async def test_no_active_shelves(monkeypatch):
     assert len(shortages) == 1
     assert shortages[0].unplaced == Decimal("1")
     assert "активної полиці" in shortages[0].reason
+
+
+@pytest.mark.parametrize(
+    ("quantity", "units_per_package", "expected"),
+    [
+        ("25", 10, ["10", "10", "5"]),
+        ("20", 10, ["10", "10"]),
+        ("3", 10, ["3"]),
+        ("7.5", None, ["7.5"]),
+        ("0", 10, []),
+    ],
+)
+def test_split_into_packages(quantity, units_per_package, expected):
+    packages = list(service.split_into_packages(Decimal(quantity), units_per_package))
+
+    assert packages == [Decimal(value) for value in expected]
+
+
+def test_split_into_packages_rejects_non_positive_size():
+    with pytest.raises(ValueError):
+        list(service.split_into_packages(Decimal("5"), 0))

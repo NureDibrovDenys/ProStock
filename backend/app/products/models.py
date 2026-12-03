@@ -9,7 +9,8 @@ from sqlalchemy import (
     Text,
     CheckConstraint,
     func,
-    DateTime
+    DateTime,
+    Integer
 )
 from sqlalchemy.orm import (
     Mapped,
@@ -62,6 +63,7 @@ class Product(Base):
         nullable=False,
         index=True
     )
+    units_per_package: Mapped[int | None] = mapped_column(Integer, nullable=True)
     name: Mapped[str] = mapped_column(
         "product_name",
         String(255),
@@ -114,6 +116,10 @@ class Product(Base):
         CheckConstraint(
             "product_length > 0",
             name="check_product_length_min",
+        ),
+        CheckConstraint(
+            "units_per_package > 0",
+            name="check_product_units_per_package_positive",
         ),
         CheckConstraint(
             "product_width > 0",

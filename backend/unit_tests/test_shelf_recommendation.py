@@ -20,7 +20,14 @@ from app.stock import service
 from app.orders import posting
 
 
-def create_product(product_id=1, width="1", length="1", height="1", weight="10"):
+def create_product(
+    product_id=1,
+    width="1",
+    length="1",
+    height="1",
+    weight="10",
+    units_per_package=None,
+):
     return SimpleNamespace(
         id=product_id,
         name=f"Product {product_id}",
@@ -29,8 +36,8 @@ def create_product(product_id=1, width="1", length="1", height="1", weight="10")
         length=Decimal(length),
         height=Decimal(height),
         weight=Decimal(weight),
+        units_per_package=units_per_package,
     )
-
 
 def create_shelf(shelf_id, width="2", length="2", height="2", max_weight="100",
                  status=ShelfStatus.ACTIVE, rack_code="A"):
