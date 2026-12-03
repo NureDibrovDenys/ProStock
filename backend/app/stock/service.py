@@ -10,7 +10,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.core.enums import StockMovementType
+from app.core.enums import StockMovementType, UnitOfMeasure
 from app.core.units import volume_m3
 from app.products.models import Product
 from app.stock.models import LpnContainer, StockItem, StockMovement
@@ -18,6 +18,18 @@ from app.warehouses.models import Rack, Shelf
 
 ZERO = Decimal("0")
 QUANTITY_STEP = Decimal("0.01")
+WHOLE_UNIT_STEP = Decimal("1")
+
+# Штуки, коробки й палети не діляться: на полицю кладемо лише цілу кількість.
+COUNTABLE_UNITS = frozenset({UnitOfMeasure.PCS, UnitOfMeasure.BOX, UnitOfMeasure.PALLET})
+
+
+def quantity_step(product: Product) -> Decimal:
+    """Найменша частка товару, яку можна покласти на полицю окремо."""
+    # UnitOfMeasure(...) - щоб і рядок "pcs", і член enum порівнювались однаково.
+    unit = UnitOfMeasure(product.unit_of_measure)
+    return WHOLE_UNIT_STEP if unit in COUNTABLE_UNITS else QUANTITY_STEP
+
 
 class StockError(Exception):
     pass
@@ -207,6 +219,7 @@ def _get_capacity_shortage_reason(
     unit_volume: Decimal,
     unit_weight: Decimal,
     remaining: Decimal,
+    step: Decimal = QUANTITY_STEP,
 ) -> str:
     if not shelves:
         return "на складі немає жодної активної полиці"
@@ -228,12 +241,12 @@ def _get_capacity_shortage_reason(
 
         if unit_volume > ZERO:
             total_by_volume += (free_volume / unit_volume).quantize(
-                QUANTITY_STEP, rounding=ROUND_DOWN
+                step, rounding=ROUND_DOWN
             )
 
         if unit_weight > ZERO:
             total_by_weight += (free_weight / unit_weight).quantize(
-                QUANTITY_STEP, rounding=ROUND_DOWN
+                step, rounding=ROUND_DOWN
             )
 
     volume_shortage = unit_volume > ZERO and total_by_volume < remaining
@@ -316,6 +329,7 @@ async def place_incoming(
         remaining = Decimal(str(quantity))
         placed = ZERO
         units_per_package = product.units_per_package
+        step = quantity_step(product)
 
         if unit_volume <= 0 or unit_weight <= 0:
             unit_volume = ZERO
@@ -378,16 +392,17 @@ async def place_incoming(
                         else Decimal("1e12")
                     )
 
-                    capacity = min(
-                        by_volume,
-                        by_weight,
-                        package_remaining,
-                    )
+                    space = min(by_volume, by_weight)
 
-                    take = capacity.quantize(
-                        QUANTITY_STEP,
-                        rounding=ROUND_DOWN,
-                    )
+                    # Залишок, що влазить повністю, кладемо як є (навіть дробовий
+                    # залишок штук із накладної), інакше - скільки влазить цілими
+                    # кроками: для штук це цілі одиниці, а не 14,94 шт.
+                    if space >= package_remaining:
+                        take = package_remaining.quantize(
+                            QUANTITY_STEP, rounding=ROUND_DOWN
+                        )
+                    else:
+                        take = space.quantize(step, rounding=ROUND_DOWN)
 
                     if take <= ZERO:
                         continue
@@ -465,6 +480,7 @@ async def place_incoming(
                     unit_volume,
                     unit_weight,
                     remaining,
+                    step,
                 )
             shortages.append(
                 CapacityShortage(
