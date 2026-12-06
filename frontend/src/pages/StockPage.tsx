@@ -1,4 +1,4 @@
-import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ChevronLeft, ChevronRight, Info, PackageOpen, RefreshCw, Search, SearchX, TriangleAlert } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { getCategories } from '../api/products';
@@ -11,6 +11,7 @@ import { Button } from '../components/Button';
 import { NoWarehouseState } from '../components/NoWarehouseState';
 import { StatCard, StatGrid } from '../components/StatCard';
 import { AvailabilityBadge } from '../components/stock/AvailabilityBadge';
+import { StockDetailsDrawer } from '../components/stock/StockDetailsDrawer';
 import { ErrorState, LoadingState, PageHeader } from '../components/ui';
 import { useCurrentWarehouse } from '../hooks/useCurrentWarehouse';
 import { useDebouncedValue } from '../hooks/useDebouncedValue';
@@ -59,6 +60,8 @@ export function StockPage() {
 function StockView({ warehouseId }: { warehouseId: number }) {
   const warehouseName = useWarehouseName();
   const now = useNow();
+  const queryClient = useQueryClient();
+  const [selected, setSelected] = useState<StockItem | null>(null);
 
   const [search, setSearch] = useState('');
   const debouncedSearch = useDebouncedValue(search.trim(), 350);
@@ -103,10 +106,8 @@ function StockView({ warehouseId }: { warehouseId: number }) {
     setPage(1);
   };
 
-  const refresh = () => {
-    void stockQuery.refetch();
-    void batchesQuery.refetch();
-  };
+  // Оновлює і таблицю, і партії, і відкриту панель деталей
+  const refresh = () => void queryClient.invalidateQueries({ queryKey: ['stock'] });
 
   const subtitle = data
     ? `Склад ${warehouseName} · оновлено ${freshness(stockQuery.dataUpdatedAt, now)}`
@@ -263,7 +264,7 @@ function StockView({ warehouseId }: { warehouseId: number }) {
               </thead>
               <tbody>
                 {items.map((item) => (
-                  <StockRow key={item.product_id} item={item} />
+                  <StockRow key={item.product_id} item={item} onOpen={() => setSelected(item)} />
                 ))}
               </tbody>
             </table>
@@ -313,16 +314,20 @@ function StockView({ warehouseId }: { warehouseId: number }) {
           </div>
         )}
       </section>
+
+      {selected && (
+        <StockDetailsDrawer item={selected} warehouseId={warehouseId} onClose={() => setSelected(null)} />
+      )}
     </>
   );
 }
 
-function StockRow({ item }: { item: StockItem }) {
+function StockRow({ item, onOpen }: { item: StockItem; onOpen: () => void }) {
   const belowMin = isBelowMin(item);
   const reservedZero = Number(item.reserved) === 0;
 
   return (
-    <tr className={cx(styles.row, belowMin && styles.rowLow)}>
+    <tr className={cx(styles.row, belowMin && styles.rowLow)} onClick={onOpen}>
       <td className={styles.sku}>{item.sku_code}</td>
       <td>
         <span className={styles.name}>{item.product_name}</span>
@@ -350,7 +355,20 @@ function StockRow({ item }: { item: StockItem }) {
       </td>
       <td className={styles.muted}>{unitLabel(item.unit_of_measure)}</td>
       <td className={styles.muted}>{formatStockDate(item.updated_at)}</td>
-      <td />
+      <td>
+        <button
+          type="button"
+          className={styles.detailsButton}
+          onClick={(event) => {
+            event.stopPropagation();
+            onOpen();
+          }}
+          aria-label={`Деталі: ${item.product_name}`}
+          title="Розміщення на полицях"
+        >
+          <ChevronRight size={16} aria-hidden />
+        </button>
+      </td>
     </tr>
   );
 }
