@@ -255,6 +255,102 @@
 
 ---
 
+## Залишки товарів
+
+Контракт, під який зроблено сторінку «Залишки» (`/stock`). Старий `GET /stock`
+(сума по товару для форм накладних) лишається без змін.
+
+| Метод | Шлях | Права |
+|---|---|---|
+| GET | `/stock/items` | root, administrator, warehouse_manager (лише свій склад) |
+| GET | `/stock/items/{product_id}` | те саме |
+| GET | `/stock/items/export?format=csv\|xlsx` | те саме |
+| GET | `/stock/batches` | те саме |
+
+Комірнику та гостю — `403`. Менеджеру `warehouse_id` можна не передавати
+(береться склад із профілю), чужий склад — `403`. Адміністратору `warehouse_id` обовʼязковий.
+
+**Терміни.** Партія — номер прихідної накладної, з якою товар прийшов (через LPN).
+`on_hand` (фактично) — те, що лежить на полицях. `reserved` — кількість у ще не проведених
+вихідних накладних складу (`draft | in_progress | ready`). `available = on_hand − reserved`
+(може бути відʼємним, якщо резерв перевищує залишок). Усі кількості — рядки-decimal, як у товарах.
+
+**Наявність** (`availability`), визначається так само, як бейдж на сторінці:
+
+- `out_of_stock` — `available <= 0`;
+- `low` — `available > 0` і `available < min_stock_level` (лише якщо мінімум задано);
+- `in_stock` — решта.
+
+### GET /stock/items
+
+Параметри: `warehouse_id`, `search` (SKU або назва, без урахування регістру), `batch`
+(номер партії), `category_id`, `availability`, `page`, `page_size` (1–200).
+Сортування — за `sku_code`. Один рядок — один товар; якщо товар у кількох партіях,
+усі вони в `batches`.
+
+```json
+{
+  "items": [{
+    "product_id": 7, "sku_code": "BRK-100", "product_name": "Цегла червона М100",
+    "category_id": 2, "category_name": "Стінові матеріали",
+    "unit_of_measure": "pcs",
+    "batches": ["П-2026-104"],
+    "shelves": ["A-01-01-01", "A-01-01-02"],
+    "on_hand": "1200.000", "reserved": "200.000", "available": "1000.000",
+    "min_stock_level": "300.00",
+    "updated_at": "2026-12-05T22:58:00Z"
+  }],
+  "total": 6, "page": 1, "page_size": 20, "pages": 1,
+  "summary": {
+    "positions": 6, "batches": 6,
+    "on_hand": "2414.000", "reserved": "765.000", "available": "1649.000",
+    "below_min": 2
+  }
+}
+```
+
+- `shelves` — коди полиць (`shelf_code`), де товар лежить зараз;
+- `updated_at` — останній рух товару на складі;
+- `summary` рахується по всьому складу **без** фільтрів (картки над таблицею);
+  `below_min` — кількість товарів, у яких `available < min_stock_level`.
+
+### GET /stock/items/{product_id}
+
+Ті самі поля, що й у рядку списку, плюс розміщення та резерви:
+
+```json
+{
+  "product_id": 7, "sku_code": "BRK-100", "...": "...",
+  "placements": [
+    { "batch": "П-2026-104", "shelf_id": 11, "shelf_code": "A-01-01-01", "rack_code": "A-01",
+      "lpn": "LPN-0004211", "on_hand": "700.000", "reserved": "200.000", "available": "500.000" }
+  ],
+  "reservations": [
+    { "outbound_order_id": 21, "invoice_number": "ВН-0021", "quantity": "200.000" }
+  ]
+}
+```
+
+`batch` і `lpn` можуть бути `null` для залишків, внесених до появи LPN.
+Товару немає на складі — `404`.
+
+### GET /stock/items/export
+
+Ті самі фільтри, що й у списку (без пагінації), плюс `format=csv|xlsx`.
+Файл `stock_YYYYMMDD_HHMMSS.csv` (UTF-8 BOM, `;`) або `.xlsx`, колонки:
+SKU, Товар, Категорія, Партії, Полиці, Фактично, Резерв, Доступно, Мін. залишок, Од., Оновлено,
+Нижче мінімуму (так/ні).
+
+### GET /stock/batches
+
+Партії, що зараз є на складі (для фільтра), від новіших до старіших:
+
+```json
+[ { "batch": "П-2026-121", "received_at": "2026-12-05T18:12:00Z" } ]
+```
+
+---
+
 ## Службові
 
 | Метод | Шлях | Опис |
