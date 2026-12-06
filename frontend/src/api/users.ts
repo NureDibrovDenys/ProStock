@@ -53,6 +53,9 @@ export const deleteUser = (userId: number) => request<void>(`/users/${userId}`, 
 /** Адміністратори не прив'язані до складу й керують усіма складами. */
 export const isAdminRole = (role: string | undefined) => role === 'root' || role === 'administrator';
 
+/** Сторінка «Залишки»: адміністратори та менеджер свого складу (комірнику - 403 на бекенді). */
+export const STOCK_ROLES: RoleName[] = ['root', 'administrator', 'warehouse_manager'];
+
 export const ROLE_LABELS: Record<RoleName | 'guest', string> = {
   root: 'Root',
   administrator: 'Адміністратор',
