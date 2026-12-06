@@ -59,7 +59,7 @@ class StockItem(Base):
     lpn_container_id: Mapped[int | None] = mapped_column(
         "lpn_container_id",
         BigInteger,
-        ForeignKey("lpn_container.lpn_container_id", ondelete="RESTICT"),
+        ForeignKey("lpn_container.lpn_container_id", ondelete="RESTRICT"),
         nullable=True
     )
     
@@ -95,24 +95,24 @@ class StockItem(Base):
     lpn_container: Mapped[LpnContainer | None] = relationship("LpnContainer", lazy="selectin")
 
     __table_args__ = (
-        CheckConstraint("quantity > 0", name="check_stock_item_quantity_positive"),
-        UniqueConstraint(
-            "shelf_id",
-            "product_id",
-            "package_type",
-            name="uq_stock_item_shelf_product_package",
-        ),
-        #частковий унікальний індекс
-        Index(
-            "uq_stock_item_shelf_product_package",
-            "shelf_id",
-            "product_id",
-            "package_type",
-            unique=True,
-            postgresql_where = text("lpn_container_id IS NULL")
-        )
-    )
-
+    CheckConstraint(
+        "quantity > 0",
+        name="check_stock_item_quantity_positive",
+    ),
+    UniqueConstraint(
+        "lpn_container_id",
+        name="uq_stock_item_lpn_container",
+    ),
+    # частковий унікальний індекс
+    Index(
+        "uq_stock_item_legacy_shelf_product_package",
+        "shelf_id",
+        "product_id",
+        "package_type",
+        unique=True,
+        postgresql_where=text("lpn_container_id IS NULL"),
+    ),
+)
     def __repr__(self) -> str:
         return (
             f"StockItem(id={self.id!r}, product_id={self.product_id!r}, "
@@ -257,7 +257,7 @@ class StockReservation(Base):
     __tablename__ = "stock_reservation"
     
     id: Mapped[int] = mapped_column(
-        "stock_reservation",
+        "stock_reservation_id",
         BigInteger,
         primary_key=True,
         autoincrement=True,
@@ -285,7 +285,7 @@ class StockReservation(Base):
     created_at: Mapped[datetime] = mapped_column(
         "created_at",
         DateTime(timezone=True),
-        default=func.now(),
+        server_default=func.now(),
         nullable=False
     )
     
