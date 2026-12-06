@@ -26,6 +26,10 @@
   --color-success-bg: #d1f0d1;
   --color-success-text: #297333;
   --color-neutral-bg: #ebebeb;
+  --color-warning-bg: #fdf0b8;
+  --color-warning-text: #7a5b00;
+  --color-warning-border: #f0d77a;
+  --color-chip-bg: #ecebdf;
 
   /* Графіки */
   --color-rack: #2666d9;
