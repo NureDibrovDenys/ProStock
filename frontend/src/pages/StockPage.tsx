@@ -1,8 +1,10 @@
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ChevronLeft, ChevronRight, Info, PackageOpen, RefreshCw, Search, SearchX, TriangleAlert } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Download, FileSpreadsheet, Info, Loader, PackageOpen, RefreshCw, Search, SearchX, TriangleAlert } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { toast } from 'react-toastify';
+import { ApiError } from '../api/client';
 import { getCategories } from '../api/products';
-import { getStockBatches, getStockItems } from '../api/stock';
+import { exportStock, getStockBatches, getStockItems } from '../api/stock';
 import type { StockAvailability, StockItem, StockQuery } from '../api/types';
 import { ROLE_LABELS } from '../api/users';
 import { useAuth } from '../auth/AuthContext';
@@ -69,6 +71,7 @@ function StockView({ warehouseId }: { warehouseId: number }) {
   const [categoryId, setCategoryId] = useState('');
   const [availability, setAvailability] = useState<StockAvailability | ''>('');
   const [page, setPage] = useState(1);
+  const [exporting, setExporting] = useState<'csv' | 'xlsx' | null>(null);
 
   const filters: StockQuery = {
     warehouse_id: warehouseId,
@@ -109,6 +112,19 @@ function StockView({ warehouseId }: { warehouseId: number }) {
   // Оновлює і таблицю, і партії, і відкриту панель деталей
   const refresh = () => void queryClient.invalidateQueries({ queryKey: ['stock'] });
 
+  // Експорт бере ті самі фільтри, що й таблиця, але всі сторінки
+  const handleExport = async (format: 'csv' | 'xlsx') => {
+    setExporting(format);
+    try {
+      await exportStock(format, filters);
+      toast.success(`Залишки експортовано у ${format === 'csv' ? 'CSV' : 'Excel'}`);
+    } catch (error) {
+      toast.error(error instanceof ApiError ? error.message : 'Не вдалося експортувати залишки');
+    } finally {
+      setExporting(null);
+    }
+  };
+
   const subtitle = data
     ? `Склад ${warehouseName} · оновлено ${freshness(stockQuery.dataUpdatedAt, now)}`
     : `Склад ${warehouseName}`;
@@ -119,10 +135,33 @@ function StockView({ warehouseId }: { warehouseId: number }) {
         title="Залишки товарів"
         subtitle={subtitle}
         actions={
-          <Button variant="secondary" className={styles.headerButton} onClick={refresh} disabled={stockQuery.isFetching}>
-            <RefreshCw size={16} className={stockQuery.isFetching ? 'spin' : undefined} aria-hidden />
-            Оновити
-          </Button>
+          <>
+            <Button variant="secondary" className={styles.headerButton} onClick={refresh} disabled={stockQuery.isFetching}>
+              <RefreshCw size={16} className={stockQuery.isFetching ? 'spin' : undefined} aria-hidden />
+              Оновити
+            </Button>
+            <Button
+              variant="secondary"
+              className={styles.headerButton}
+              onClick={() => void handleExport('xlsx')}
+              disabled={exporting !== null || !data?.total}
+            >
+              {exporting === 'xlsx' ? (
+                <Loader size={16} className="spin" aria-hidden />
+              ) : (
+                <FileSpreadsheet size={16} aria-hidden />
+              )}
+              Excel
+            </Button>
+            <Button
+              className={styles.headerButton}
+              onClick={() => void handleExport('csv')}
+              disabled={exporting !== null || !data?.total}
+            >
+              {exporting === 'csv' ? <Loader size={16} className="spin" aria-hidden /> : <Download size={16} aria-hidden />}
+              Експорт CSV
+            </Button>
+          </>
         }
       />
 
