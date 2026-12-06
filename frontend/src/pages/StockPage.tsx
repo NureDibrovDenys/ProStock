@@ -34,6 +34,13 @@ function buildPages(current: number, total: number): number[] {
   return pages;
 }
 
+/** «1–20», а для одного рядка - просто «1». */
+function pageRange(page: number, pageSize: number, total: number): string {
+  const first = (page - 1) * pageSize + 1;
+  const last = Math.min(page * pageSize, total);
+  return first === last ? String(first) : `${first}–${last}`;
+}
+
 /** «щойно», «5 хв тому», «о 14:05» - для підзаголовка сторінки. */
 function freshness(updatedAt: number, now: number): string {
   const minutes = Math.floor((now - updatedAt) / 60_000);
@@ -317,8 +324,7 @@ function StockView({ warehouseId }: { warehouseId: number }) {
             </span>
             <div className={styles.pagination}>
               <span className={styles.pageInfo}>
-                Показано {(data.page - 1) * data.page_size + 1}–{Math.min(data.page * data.page_size, data.total)} з{' '}
-                {data.total}
+                Показано {pageRange(data.page, data.page_size, data.total)} з {data.total}
               </span>
               <button
                 type="button"

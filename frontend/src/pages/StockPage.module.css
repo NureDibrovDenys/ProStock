@@ -40,8 +40,9 @@
 
 .search {
   position: relative;
-  flex: 0 1 300px;
-  min-width: 200px;
+  flex: 1 1 220px;
+  min-width: 180px;
+  max-width: 320px;
 }
 
 .searchIcon {
@@ -70,7 +71,8 @@
 }
 
 .filterSelect {
-  min-width: 150px;
+  flex: 0 1 170px;
+  min-width: 130px;
   padding: 9px 32px 9px 12px;
   border: 1px solid var(--color-input-border);
   border-radius: var(--radius-sm);
@@ -81,6 +83,7 @@
 
 .filtersEnd {
   display: flex;
+  flex: none;
   align-items: center;
   gap: 12px;
   margin-left: auto;
