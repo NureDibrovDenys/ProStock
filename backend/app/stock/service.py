@@ -539,11 +539,19 @@ def _put_on_shelf(
     quantity: Decimal,
     user_id: int | None,
     order_id: int | None,
+    lpn_container_id: int | None = None,
 ) -> None:
     """Додає кількість на полицю і пише рух приходу; ``existing`` - уже завантажені залишки."""
 
+#зміна пошуку наявного залишку
     key = (shelf_id, product_id, package_type)
-    stock_item = existing.get(key)
+
+    stock_item = (
+        existing.get(key)
+        if lpn_container_id is None
+        else None
+    )
+    #оновлення створення StockItem
     if stock_item is None:
         stock_item = StockItem(
             product_id=product_id,
@@ -551,9 +559,12 @@ def _put_on_shelf(
             warehouse_id=warehouse_id,
             quantity=quantity,
             package_type=package_type,
+            lpn_container_id=lpn_container_id,
         )
         session.add(stock_item)
-        existing[key] = stock_item
+
+        if lpn_container_id is None:
+            existing[key] = stock_item
     else:
         stock_item.quantity = Decimal(str(stock_item.quantity)) + quantity
 
@@ -578,24 +589,15 @@ async def store_on_shelf(
     package_type: str,
     shelf_id: int,
     quantity: Decimal,
+    lpn_container_id: int,
     user_id: int | None = None,
     order_id: int | None = None,
 ) -> None:
-    """Зараховує одну партію на полицю: так завершується крок розміщення LPN."""
+    """Зараховує товар LPN на полицю окремим записом залишку."""
 
-    stock_item = await session.scalar(
-        select(StockItem)
-        .where(
-            StockItem.shelf_id == shelf_id,
-            StockItem.product_id == product_id,
-            StockItem.package_type == package_type,
-        )
-        .with_for_update()
-    )
-    existing = {} if stock_item is None else {(shelf_id, product_id, package_type): stock_item}
     _put_on_shelf(
         session,
-        existing,
+        {},
         warehouse_id,
         product_id=product_id,
         package_type=package_type,
@@ -603,9 +605,10 @@ async def store_on_shelf(
         quantity=quantity,
         user_id=user_id,
         order_id=order_id,
+        lpn_container_id=lpn_container_id,
     )
-    await session.flush()
 
+    await session.flush()
 
 async def place_incoming(
     session: AsyncSession,
@@ -624,7 +627,10 @@ async def place_incoming(
 
     existing = {
         (item.shelf_id, item.product_id, item.package_type): item
-        for item in await get_stock_items(session, warehouse_id, for_update=True)
+        for item in await get_stock_items(
+            session, warehouse_id, for_update=True
+        )
+        if item.lpn_container_id is None
     }
     for take in takes:
         _put_on_shelf(
