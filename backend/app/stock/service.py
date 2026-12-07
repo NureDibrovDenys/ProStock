@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from decimal import Decimal, ROUND_DOWN
 from uuid import uuid4
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -18,7 +18,7 @@ from app.core.enums import (
 )
 from app.core.units import volume_m3
 from app.products.models import Product
-from app.stock.models import LpnContainer, StockItem, StockMovement
+from app.stock.models import LpnContainer, StockItem, StockMovement, StockReservation
 from app.warehouses.models import Rack, Shelf
 
 ZERO = Decimal("0")
@@ -38,6 +38,20 @@ def quantity_step(product: Product) -> Decimal:
 
 class StockError(Exception):
     pass
+
+
+@dataclass(frozen=True)
+class StockQuantities:
+    """Фактична, зарезервована та доступна кількість товару."""
+
+    actual: Decimal = ZERO
+    reserved: Decimal = ZERO
+
+    @property
+    def available(self) -> Decimal:
+        return self.actual - self.reserved
+
+
 
 @dataclass(frozen=True)
 class Shortage:
@@ -124,6 +138,79 @@ async def get_products(
     ).all()
     return {product.id: product for product in products}
 
+
+async def get_stock_quantities(
+    session: AsyncSession,
+    warehouse_id: int | None = None,
+    product_ids: list[int] | None = None,
+    *,
+    for_update: bool = False,
+) -> dict[int, StockQuantities]:
+    """Розраховує залишки товарів з урахуванням активних резервів."""
+
+    conditions = []
+
+    if warehouse_id is not None:
+        conditions.append(
+            StockItem.warehouse_id == warehouse_id
+        )
+
+    if product_ids is not None:
+        if not product_ids:
+            return {}
+
+        conditions.append(
+            StockItem.product_id.in_(product_ids)
+        )
+
+    if for_update:
+        lock_stmt = (
+            select(StockItem.id)
+            .where(*conditions)
+            .order_by(StockItem.id)
+            .with_for_update()
+        )
+        await session.execute(lock_stmt)
+
+    reservations = (
+        select(
+            StockReservation.stock_item_id,
+            func.sum(StockReservation.quantity).label("reserved"),
+        )
+        .group_by(StockReservation.stock_item_id)
+        .subquery()
+    )
+
+    stmt = (
+        select(
+            StockItem.product_id,
+            func.sum(StockItem.quantity).label("actual"),
+            func.coalesce(
+                func.sum(reservations.c.reserved),
+                ZERO,
+            ).label("reserved"),
+        )
+        .outerjoin(
+            reservations,
+            reservations.c.stock_item_id == StockItem.id,
+        )
+        .where(*conditions)
+        .group_by(StockItem.product_id)
+    )
+
+    rows = (await session.execute(stmt)).all()
+
+    return {
+        product_id: StockQuantities(
+            actual=Decimal(str(actual)),
+            reserved=Decimal(str(reserved)),
+        )
+        for product_id, actual, reserved in rows
+    }
+
+
+
+
 async def get_available_quantities(
     session: AsyncSession,
     warehouse_id: int,
@@ -131,23 +218,19 @@ async def get_available_quantities(
     *,
     for_update: bool = False,
 ) -> dict[int, Decimal]:
-    
-    stmt = select(
-        StockItem.product_id,
-        StockItem.quantity,
-    ).where(StockItem.warehouse_id == warehouse_id)
-    if product_ids is not None:
-        if not product_ids:
-            return {}
-        stmt = stmt.where(StockItem.product_id.in_(product_ids))
-    if for_update:
-        stmt = stmt.with_for_update()
+    """Повертає доступну кількість товарів з урахуванням резервів."""
 
-    rows = (await session.execute(stmt)).all()
-    totals: dict[int, Decimal] = {}
-    for product_id, quantity in rows:
-        totals[product_id] = totals.get(product_id, ZERO) + Decimal(str(quantity))
-    return totals
+    quantities = await get_stock_quantities(
+        session,
+        warehouse_id,
+        product_ids,
+        for_update=for_update,
+    )
+
+    return {
+        product_id: stock.available
+        for product_id, stock in quantities.items()
+    }
 
 async def get_stock_items(
     session: AsyncSession,
