@@ -17,6 +17,7 @@ import { RackPage } from './pages/RackPage';
 import { WarehousePage } from './pages/WarehousePage';
 import { WarehousesPage } from './pages/WarehousesPage';
 import { AUTH_ENABLED } from './config';
+import { ProfilePage } from './pages/ProfilePage';
 
 export function App() {
   return (
@@ -35,6 +36,7 @@ export function App() {
         <Route element={<AppLayout />}>
           <Route index element={<Navigate to="/products" replace />} />
           <Route path="/products" element={<ProductsPage />} />
+          <Route path="/profile" element={<ProfilePage />} />
           <Route
             path="/employees"
             element={

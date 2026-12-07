@@ -8,7 +8,11 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import { login as loginRequest, logout as logoutRequest } from '../api/auth';
+import {
+  login as loginRequest,
+  logout as logoutRequest,
+  changePassword as changePasswordRequest,
+} from '../api/auth';
 import {
   UNAUTHORIZED_EVENT,
   refreshAccessToken,
@@ -24,6 +28,10 @@ interface AuthContextValue {
   session: Session | null;
   login: (email: string, password: string) => Promise<void>;
   logout: () => Promise<void>;
+  changePassword: (
+    currentPassword: string,
+    newPassword: string,
+  ) => Promise<void>;
   /** Чи має поточна роль указане право. */
   can: (permission: Permission) => boolean;
 }
@@ -148,14 +156,33 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [applySession],
   );
 
+  const changePassword = useCallback(
+    async (currentPassword: string, newPassword: string) => {
+      const next = await changePasswordRequest(
+        currentPassword,
+        newPassword,
+      );
+
+      applySession(next);
+    },
+    [applySession],
+  );
+
   const can = useCallback(
     (permission: Permission) => Boolean(session?.user.permissions?.[permission]),
     [session],
   );
 
   const value = useMemo(
-    () => ({ status, session, login, logout, can }),
-    [status, session, login, logout, can],
+    () => ({
+      status,
+      session,
+      login,
+      logout,
+      changePassword,
+      can,
+    }),
+    [status, session, login, logout, changePassword, can],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
