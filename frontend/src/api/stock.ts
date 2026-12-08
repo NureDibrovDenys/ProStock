@@ -6,7 +6,7 @@ const STOCK_ITEMS = '/stock/items';
 const filterParams = (query: StockQuery) => ({
   warehouse_id: query.warehouse_id,
   search: query.search,
-  batch: query.batch,
+  inbound_order_id: query.inbound_order_id,
   category_id: query.category_id,
   availability: query.availability,
 });
@@ -21,7 +21,7 @@ export const getStockItems = (query: StockQuery) =>
 export const getStockItem = (productId: number, warehouseId: number) =>
   request<StockItemDetails>(`${STOCK_ITEMS}/${productId}`, { query: { warehouse_id: warehouseId } });
 
-/** GET /api/v1/stock/batches - партії (номери прихідних накладних), що є на складі. */
+/** GET /api/v1/stock/batches - партії (прихідні накладні), товар з яких зараз на складі. */
 export const getStockBatches = (warehouseId: number) =>
   request<StockBatch[]>('/stock/batches', { query: { warehouse_id: warehouseId } });
 

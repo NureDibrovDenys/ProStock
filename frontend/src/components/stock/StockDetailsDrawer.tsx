@@ -5,7 +5,7 @@ import { useId } from 'react';
 import { getStockItem } from '../../api/stock';
 import type { StockItem, StockReservation } from '../../api/types';
 import { plural } from '../../lib/format';
-import { formatQuantity, isBelowMin, stockAvailability, unitLabel } from '../../lib/stock';
+import { formatQuantity, stockAvailability, unitLabel } from '../../lib/stock';
 import { Button } from '../Button';
 import { Drawer } from '../Drawer';
 import { shelfLocation } from '../labels/labelData';
@@ -40,7 +40,7 @@ export function StockDetailsDrawer({ item: listItem, warehouseId, onClose }: Pro
   const unit = unitLabel(item.unit_of_measure);
   const reserved = Number(item.reserved);
   const shelvesCount = details ? new Set(details.placements.map((p) => p.shelf_id)).size : item.shelves.length;
-  const belowMin = isBelowMin(item);
+  const belowMin = item.below_min;
 
   const meta = [item.sku_code, item.category_name, `од. виміру: ${unit}`].filter(Boolean).join(' · ');
 
@@ -131,8 +131,8 @@ export function StockDetailsDrawer({ item: listItem, warehouseId, onClose }: Pro
             </tr>
           </thead>
           <tbody>
-            {details.placements.map((placement, index) => (
-              <tr key={`${placement.shelf_id}-${placement.lpn ?? index}`}>
+            {details.placements.map((placement) => (
+              <tr key={placement.stock_item_id}>
                 <td>{placement.batch ?? '-'}</td>
                 <td>{shelfLocation(placement.rack_code, placement.shelf_code)}</td>
                 <td className={styles.lpn}>{placement.lpn ?? '-'}</td>

@@ -1,6 +1,6 @@
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ChevronLeft, ChevronRight, Download, FileSpreadsheet, Info, Loader, PackageOpen, RefreshCw, Search, SearchX, TriangleAlert } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { toast } from 'react-toastify';
 import { ApiError } from '../api/client';
 import { getCategories } from '../api/products';
@@ -20,7 +20,7 @@ import { useDebouncedValue } from '../hooks/useDebouncedValue';
 import { useWarehouseName } from '../hooks/useWarehouse';
 import { cx } from '../lib/cx';
 import { plural } from '../lib/format';
-import { AVAILABILITY_LABELS, formatQuantity, formatStockDate, isBelowMin, stockAvailability, unitLabel } from '../lib/stock';
+import { AVAILABILITY_LABELS, formatQuantity, formatStockDate, stockAvailability, unitLabel } from '../lib/stock';
 import styles from './StockPage.module.css';
 
 const PAGE_SIZE = 20;
@@ -83,7 +83,7 @@ function StockView({ warehouseId }: { warehouseId: number }) {
   const filters: StockQuery = {
     warehouse_id: warehouseId,
     search: debouncedSearch || undefined,
-    batch: batch || undefined,
+    inbound_order_id: batch ? Number(batch) : undefined,
     category_id: categoryId ? Number(categoryId) : undefined,
     availability: availability || undefined,
   };
@@ -102,6 +102,20 @@ function StockView({ warehouseId }: { warehouseId: number }) {
   useEffect(() => {
     setPage(1);
   }, [debouncedSearch, batch, categoryId, availability]);
+
+  const batchOptions = useMemo(() => {
+    const batches = batchesQuery.data ?? [];
+    const counts = new Map<string, number>();
+    batches.forEach((b) => counts.set(b.invoice_number, (counts.get(b.invoice_number) ?? 0) + 1));
+    // Однаковий номер у різних постачальників - додаємо назву постачальника
+    return batches.map((b) => ({
+      inbound_order_id: b.inbound_order_id,
+      label:
+        (counts.get(b.invoice_number) ?? 0) > 1 && b.supplier_name
+          ? `${b.invoice_number} · ${b.supplier_name}`
+          : b.invoice_number,
+    }));
+  }, [batchesQuery.data]);
 
   const data = stockQuery.data;
   const items = data?.items ?? [];
@@ -217,9 +231,9 @@ function StockView({ warehouseId }: { warehouseId: number }) {
           aria-label="Фільтр за партією"
         >
           <option value="">Партія: усі</option>
-          {(batchesQuery.data ?? []).map((item) => (
-            <option key={item.batch} value={item.batch}>
-              {item.batch}
+          {batchOptions.map((item) => (
+            <option key={item.inbound_order_id} value={item.inbound_order_id}>
+              {item.label}
             </option>
           ))}
         </select>
@@ -368,7 +382,7 @@ function StockView({ warehouseId }: { warehouseId: number }) {
 }
 
 function StockRow({ item, onOpen }: { item: StockItem; onOpen: () => void }) {
-  const belowMin = isBelowMin(item);
+  const belowMin = item.below_min;
   const reservedZero = Number(item.reserved) === 0;
 
   return (
@@ -382,8 +396,8 @@ function StockRow({ item, onOpen }: { item: StockItem; onOpen: () => void }) {
         <div className={styles.chips}>
           {item.batches.length === 0 && <span className={styles.muted}>-</span>}
           {item.batches.map((value) => (
-            <span key={value} className={styles.chip}>
-              {value}
+            <span key={value.inbound_order_id} className={styles.chip}>
+              {value.invoice_number}
             </span>
           ))}
         </div>
