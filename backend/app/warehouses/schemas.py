@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from decimal import Decimal
+from datetime import datetime
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -215,3 +216,40 @@ class ShelfResponse(BaseModel):
     free_weight_kg: float = 0.0
     items_count: int = 0
     overloaded: bool = False
+
+
+class DashboardRackFillResponse(BaseModel):
+    """Інформація про заповненість окремого стелажа."""
+
+    rack_id: int
+    rack_code: str
+    fill_percent: float
+
+
+class DashboardOperationResponse(BaseModel):
+    """Інформація про складську операцію з журналу дій."""
+
+    log_id: int
+    timestamp: datetime
+    action: str
+
+
+class DashboardResponse(BaseModel):
+    """Загальна статистика для дашборду складу."""
+
+    racks_count: int
+    zones_count: int
+    fill_percent: float
+
+    operations_today: int
+    active_tasks: int
+
+    free_area_m2: float
+    total_area_m2: float
+    updated_at: datetime
+
+    # Показники заповненості кожного стелажа складу
+    rack_fill: list[DashboardRackFillResponse]
+
+    # Останні складські операції з журналу дій
+    recent_operations: list[DashboardOperationResponse]
