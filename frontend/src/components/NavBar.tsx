@@ -1,4 +1,4 @@
-import { Building2, BookOpen, FileText, LogOut, Package, Users, Warehouse } from 'lucide-react';
+import { Building2, BookOpen, FileText, LogOut, Package, Users, Warehouse, UserRound, } from 'lucide-react';
 import { NavLink, useNavigate } from 'react-router-dom';
 import type { Permission } from '../api/types';
 import { ROLE_LABELS, isAdminRole } from '../api/users';
@@ -66,12 +66,29 @@ export function NavBar() {
       {isAdmin && <CurrentWarehouseSelect />}
       {user ? (
         <div className={styles.user}>
-          <div className={styles.userInfo}>
+          <NavLink
+            to="/profile"
+            className={styles.userInfo}
+            title="Мій профіль"
+          >
             <span className={styles.userName}>
               {user.first_name} {user.last_name}
             </span>
-            <span className={styles.userRole}>{ROLE_LABELS[user.role] ?? user.role}</span>
-          </div>
+            <span className={styles.userRole}>
+              {ROLE_LABELS[user.role] ?? user.role}
+            </span>
+          </NavLink>
+
+          <NavLink
+            to="/profile"
+            className={({ isActive }) =>
+              cx(styles.logout, isActive && styles.profileActive)
+            }
+            title="Мій профіль"
+            aria-label="Мій профіль"
+          >
+            <UserRound size={18} aria-hidden />
+          </NavLink>
           <button
             type="button"
             className={styles.logout}

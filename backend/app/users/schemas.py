@@ -7,6 +7,7 @@ from pydantic import (
     ConfigDict,
     EmailStr,
     Field,
+    SecretStr,
     field_validator,
     model_validator,
 )
@@ -341,4 +342,8 @@ class UserListResponse(BaseModel):
 class WarehouseAssignmentPayload(BaseModel):
     warehouse_id: int | None = Field(..., gt=0, description="Warehouse ID. Null removes the warehouse assignment.")
 
+class ChangePasswordPayload(BaseModel):
+    current_password: SecretStr
+    new_password: SecretStr
 
+    model_config = ConfigDict(extra="forbid")
