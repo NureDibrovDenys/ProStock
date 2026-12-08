@@ -14,6 +14,8 @@ from sqlalchemy import (
     String,
     UniqueConstraint,
     func,
+    Index,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -52,6 +54,16 @@ class StockItem(Base):
         nullable=False,
         index=True,
     )
+    
+    #звязок StockItem із LPN
+    lpn_container_id: Mapped[int | None] = mapped_column(
+        "lpn_container_id",
+        BigInteger,
+        ForeignKey("lpn_container.lpn_container_id", ondelete="RESTRICT"),
+        nullable=True
+    )
+    
+    
     quantity: Mapped[Decimal] = mapped_column(
         "quantity",
         Numeric(12, 3),
@@ -78,21 +90,36 @@ class StockItem(Base):
 
     product = relationship("Product", lazy="selectin")
     shelf = relationship("Shelf", lazy="selectin")
+    
+    
+    lpn_container: Mapped[LpnContainer | None] = relationship("LpnContainer", lazy="selectin")
 
     __table_args__ = (
-        CheckConstraint("quantity > 0", name="check_stock_item_quantity_positive"),
-        UniqueConstraint(
-            "shelf_id",
-            "product_id",
-            "package_type",
-            name="uq_stock_item_shelf_product_package",
-        ),
-    )
-
+    CheckConstraint(
+        "quantity > 0",
+        name="check_stock_item_quantity_positive",
+    ),
+    UniqueConstraint(
+        "lpn_container_id",
+        name="uq_stock_item_lpn_container",
+    ),
+    # частковий унікальний індекс
+    Index(
+        "uq_stock_item_legacy_shelf_product_package",
+        "shelf_id",
+        "product_id",
+        "package_type",
+        unique=True,
+        postgresql_where=text("lpn_container_id IS NULL"),
+    ),
+)
     def __repr__(self) -> str:
         return (
             f"StockItem(id={self.id!r}, product_id={self.product_id!r}, "
-            f"shelf_id={self.shelf_id!r}, quantity={self.quantity!r})"
+            f"shelf_id={self.shelf_id!r}, quantity={self.quantity!r}),"
+            f"lpn_container_id={self.lpn_container_id!r},"
+            f"quantity={self.quantity!r}"
+            
         )
 
 class StockMovement(Base):
@@ -224,3 +251,62 @@ class LpnContainer(Base):
     )
     
     __table_args__ = (UniqueConstraint("qr", name = "unique_lpn_container_qr"),)
+    
+    
+class StockReservation(Base):
+    __tablename__ = "stock_reservation"
+    
+    id: Mapped[int] = mapped_column(
+        "stock_reservation_id",
+        BigInteger,
+        primary_key=True,
+        autoincrement=True,
+    )
+    stock_item_id: Mapped[int] = mapped_column(
+        BigInteger,
+        ForeignKey("stock_item.stock_item_id", ondelete="RESTRICT"),
+        nullable=False,
+        index=True
+    )
+    
+    outbound_order_item_id: Mapped[int] = mapped_column(
+        BigInteger,
+        ForeignKey("outbound_order_item.outbound_order_item_id", ondelete="RESTRICT"),
+        nullable=False,
+        index = True
+    )
+    
+    quantity: Mapped[Decimal] = mapped_column(
+        "quantity",
+        Numeric(12,3),
+        nullable=False
+    )
+    
+    created_at: Mapped[datetime] = mapped_column(
+        "created_at",
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False
+    )
+    
+    __table_args__ = (
+        CheckConstraint(
+            "quantity > 0",
+            name="check_stock_reservation_quantity_positive",
+        ),
+        UniqueConstraint(
+            "stock_item_id",
+            "outbound_order_item_id",
+            name="uq_stock_reservation_stock_order_item",
+        ),
+    )
+
+    def __repr__(self) -> str:
+        return (
+            f"StockReservation(id={self.id!r}, "
+            f"stock_item_id={self.stock_item_id!r}, "
+            f"outbound_order_item_id={self.outbound_order_item_id!r}, "
+            f"quantity={self.quantity!r})"
+        )
+    
+    
