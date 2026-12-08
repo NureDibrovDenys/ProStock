@@ -272,6 +272,7 @@ async def get_stock_details(
     shelf_id: int | None = None,
     inbound_order_id: int | None = None,
     lpn_container_id: int | None = None,
+    product_id: int | None = None,
     page: int = 1,
     page_size: int = 20,
 ) -> tuple[list[dict], int]:
@@ -343,6 +344,11 @@ async def get_stock_details(
     if lpn_container_id is not None:
         stmt = stmt.where(
             StockItem.lpn_container_id == lpn_container_id
+        )
+
+    if product_id is not None:
+        stmt = stmt.where(
+            StockItem.product_id == product_id
         )
 
     # Пошук за SKU або назвою без урахування регістру.

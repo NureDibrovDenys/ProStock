@@ -899,6 +899,11 @@ async def get_stock_details(
         gt=0,
         description="ID LPN-контейнера",
     ),
+    product_id: int | None = Query(
+        None,
+        gt=0,
+        description="ID товару",
+    ),
     page: int = Query(
         1,
         ge=1,
@@ -910,7 +915,8 @@ async def get_stock_details(
         le=100,
         description="Кількість записів на сторінці",
     ),
-    current_user: dict = Depends(require_authenticated),
+    # Як і сторінка «Залишки»: адміністратор і менеджер свого складу, комірнику - 403
+    current_user: dict = Depends(require_manager_or_admin),
     session: AsyncSession = Depends(get_async_session),
 ) -> StockDetailListResponse:
 
@@ -927,6 +933,7 @@ async def get_stock_details(
         shelf_id=shelf_id,
         inbound_order_id=inbound_order_id,
         lpn_container_id=lpn_container_id,
+        product_id=product_id,
         page=page,
         page_size=page_size,
     )
