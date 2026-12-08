@@ -257,8 +257,8 @@
 
 ## Залишки товарів
 
-Контракт, під який зроблено сторінку «Залишки» (`/stock`). Старий `GET /stock`
-(сума по товару для форм накладних) лишається без змін.
+Сторінка «Залишки» (`/stock`). Реалізація — `backend/app/stock/router.py` і `listing.py`.
+Старий `GET /stock` (суми по товарах для форм накладних) лишається без змін.
 
 | Метод | Шлях | Права |
 |---|---|---|
@@ -266,27 +266,36 @@
 | GET | `/stock/items/{product_id}` | те саме |
 | GET | `/stock/items/export?format=csv\|xlsx` | те саме |
 | GET | `/stock/batches` | те саме |
+| GET | `/stock/details` | те саме; рядок — окремий залишок (товар × полиця × LPN) |
 
 Комірнику та гостю — `403`. Менеджеру `warehouse_id` можна не передавати
-(береться склад із профілю), чужий склад — `403`. Адміністратору `warehouse_id` обовʼязковий.
+(береться склад із профілю), чужий склад — `403`. Адміністратору `warehouse_id` обовʼязковий (`422`).
 
-**Терміни.** Партія — номер прихідної накладної, з якою товар прийшов (через LPN).
-`on_hand` (фактично) — те, що лежить на полицях. `reserved` — кількість у ще не проведених
-вихідних накладних складу (`draft | in_progress | ready`). `available = on_hand − reserved`
-(може бути відʼємним, якщо резерв перевищує залишок). Усі кількості — рядки-decimal, як у товарах.
+**Терміни.**
 
-**Наявність** (`availability`), визначається так само, як бейдж на сторінці:
+- Партія — прихідна накладна, з якою товар надійшов: `stock_item → LPN → inbound_order_item → inbound_order`.
+  Фільтр за `inbound_order_id`, показується `invoice_number` (номер унікальний лише в межах постачальника).
+- `on_hand` (фактично) — те, що лежить на полицях.
+- `reserved` — сума `stock_reservation` по залишках товару (резерв під вихідні накладні, FIFO по LPN).
+- `available = on_hand − reserved`.
+- Кількості — рядки-decimal без хвостових нулів (`"1200"`, `"12.5"`).
+
+До списку потрапляють товари, що зараз є на складі, і ті, що вже були на ньому (є рух товару),
+але закінчились — вони показуються як «Немає».
+
+**Наявність** (`availability`), те саме правило, що й бейдж на сторінці:
 
 - `out_of_stock` — `available <= 0`;
 - `low` — `available > 0` і `available < min_stock_level` (лише якщо мінімум задано);
 - `in_stock` — решта.
 
+`below_min` у рядку — `available < min_stock_level` (рядок підсвічується, включно з `available = 0`).
+
 ### GET /stock/items
 
-Параметри: `warehouse_id`, `search` (SKU або назва, без урахування регістру), `batch`
-(номер партії), `category_id`, `availability`, `page`, `page_size` (1–200).
-Сортування — за `sku_code`. Один рядок — один товар; якщо товар у кількох партіях,
-усі вони в `batches`.
+Параметри: `warehouse_id`, `search` (SKU або назва, без урахування регістру), `inbound_order_id`
+(партія), `category_id`, `availability`, `page`, `page_size` (1–200). Сортування — за `sku_code`.
+Фільтр партії відбирає товари, частина яких лежить на складі з цієї партії; суми — по всьому товару.
 
 ```json
 {
@@ -294,60 +303,68 @@
     "product_id": 7, "sku_code": "BRK-100", "product_name": "Цегла червона М100",
     "category_id": 2, "category_name": "Стінові матеріали",
     "unit_of_measure": "pcs",
-    "batches": ["П-2026-104"],
+    "batches": [{ "inbound_order_id": 104, "invoice_number": "П-2026-104" }],
     "shelves": ["A-01-01-01", "A-01-01-02"],
-    "on_hand": "1200.000", "reserved": "200.000", "available": "1000.000",
-    "min_stock_level": "300.00",
+    "on_hand": "1200", "reserved": "200", "available": "1000",
+    "min_stock_level": "300", "below_min": false,
     "updated_at": "2026-12-05T22:58:00Z"
   }],
   "total": 6, "page": 1, "page_size": 20, "pages": 1,
   "summary": {
     "positions": 6, "batches": 6,
-    "on_hand": "2414.000", "reserved": "765.000", "available": "1649.000",
+    "on_hand": "2414", "reserved": "765", "available": "1649",
     "below_min": 2
   }
 }
 ```
 
-- `shelves` — коди полиць (`shelf_code`), де товар лежить зараз;
-- `updated_at` — останній рух товару на складі;
-- `summary` рахується по всьому складу **без** фільтрів (картки над таблицею);
-  `below_min` — кількість товарів, у яких `available < min_stock_level`.
+- `shelves` — коди полиць, де товар лежить зараз;
+- `updated_at` — остання зміна залишку чи рух товару на складі;
+- `summary` рахується по всьому складу **без** фільтрів (картки над таблицею).
 
 ### GET /stock/items/{product_id}
 
-Ті самі поля, що й у рядку списку, плюс розміщення та резерви:
+Ті самі поля, що й у рядку списку, плюс розміщення (від старіших партій до новіших) та резерви:
 
 ```json
 {
   "product_id": 7, "sku_code": "BRK-100", "...": "...",
   "placements": [
-    { "batch": "П-2026-104", "shelf_id": 11, "shelf_code": "A-01-01-01", "rack_code": "A-01",
-      "lpn": "LPN-0004211", "on_hand": "700.000", "reserved": "200.000", "available": "500.000" }
+    { "stock_item_id": 31, "inbound_order_id": 104, "batch": "П-2026-104",
+      "shelf_id": 11, "shelf_code": "A-01-01-01", "rack_code": "A-01",
+      "lpn": "LPN-0004211", "on_hand": "700", "reserved": "200", "available": "500" }
   ],
   "reservations": [
-    { "outbound_order_id": 21, "invoice_number": "ВН-0021", "quantity": "200.000" }
+    { "outbound_order_id": 21, "invoice_number": "ВН-0021", "quantity": "200" }
   ]
 }
 ```
 
-`batch` і `lpn` можуть бути `null` для залишків, внесених до появи LPN.
-Товару немає на складі — `404`.
+`batch`, `inbound_order_id` і `lpn` — `null` для залишків, внесених до появи LPN.
+Товару немає і не було на складі — `404`.
 
 ### GET /stock/items/export
 
 Ті самі фільтри, що й у списку (без пагінації), плюс `format=csv|xlsx`.
-Файл `stock_YYYYMMDD_HHMMSS.csv` (UTF-8 BOM, `;`) або `.xlsx`, колонки:
-SKU, Товар, Категорія, Партії, Полиці, Фактично, Резерв, Доступно, Мін. залишок, Од., Оновлено,
-Нижче мінімуму (так/ні).
+Файл `stock_YYYYMMDD_HHMMSS.csv` (UTF-8 BOM, `;`) або `.xlsx` (кількості — числами,
+рядки нижче мінімуму підсвічені), колонки: SKU, Товар, Категорія, Партії, Полиці, Фактично, Резерв,
+Доступно, Мін. залишок, Од., Оновлено, Нижче мінімуму (так/ні). Заголовок `X-Total-Count`.
 
 ### GET /stock/batches
 
-Партії, що зараз є на складі (для фільтра), від новіших до старіших:
+Партії, товар з яких зараз лежить на складі (для фільтра), від новіших до старіших:
 
 ```json
-[ { "batch": "П-2026-121", "received_at": "2026-12-05T18:12:00Z" } ]
+[ { "inbound_order_id": 121, "invoice_number": "П-2026-121",
+    "supplier_name": "ТОВ «Будмайстер»", "received_at": "2026-12-05T18:12:00Z" } ]
 ```
+
+### GET /stock/details
+
+Деталізація по окремих залишках із пагінацією (`page_size` до 100). Фільтри: `search`,
+`category_id`, `shelf_id`, `inbound_order_id`, `lpn_container_id`, `product_id`.
+Поля: `stock_item_id`, товар і категорія, `shelf_id/shelf_code/rack_code`, `package_type`,
+`lpn_container_id/lpn_qr`, `inbound_order_id/invoice_number`, `actual/reserved/available`.
 
 ---
 
