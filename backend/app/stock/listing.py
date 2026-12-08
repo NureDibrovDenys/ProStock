@@ -81,6 +81,24 @@ def decimal_str(value: Decimal | None) -> str | None:
     return format(normalized, "f") if normalized != 0 else "0"
 
 
+_SHELF_SEPARATORS = "-_./ "
+
+
+def shelf_label(rack_code: str | None, shelf_code: str) -> str:
+    """«R-5 · 1» для коротких кодів полиць; «R-1-2» лишається як є, бо стелаж уже в коді.
+
+    Те саме правило, що й shelfLocation на фронті: межа після коду стелажа обов'язкова,
+    щоб «R-21-1» не вважалась полицею стелажа «R-2».
+    """
+    if not rack_code:
+        return shelf_code
+    rack, shelf = rack_code.lower(), shelf_code.lower()
+    includes_rack = shelf == rack or (
+        shelf.startswith(rack) and len(shelf) > len(rack) and shelf[len(rack)] in _SHELF_SEPARATORS
+    )
+    return shelf_code if includes_rack else f"{rack_code} · {shelf_code}"
+
+
 def _reserved_by_stock_item():
     return (
         select(
@@ -189,30 +207,32 @@ def _apply_filters(query: Select, exprs: dict, warehouse_id: int, filters: Stock
 async def _locations(
     session: AsyncSession, warehouse_id: int, product_ids: list[int]
 ) -> tuple[dict[int, list[tuple[int, str]]], dict[int, list[str]]]:
-    """Партії та коди полиць, де товари лежать зараз."""
+    """Партії та полиці (зі стелажем), де товари лежать зараз."""
     if not product_ids:
         return {}, {}
     rows = (
         await session.execute(
             select(
                 StockItem.product_id,
+                Rack.code,
                 Shelf.code,
                 InboundOrder.id,
                 InboundOrder.invoice_number,
             )
             .join(Shelf, Shelf.id == StockItem.shelf_id)
+            .join(Rack, Rack.id == Shelf.rack_id)
             .outerjoin(LpnContainer, LpnContainer.id == StockItem.lpn_container_id)
             .outerjoin(InboundOrderItem, InboundOrderItem.id == LpnContainer.inbound_order_item_id)
             .outerjoin(InboundOrder, InboundOrder.id == InboundOrderItem.inbound_order_id)
             .where(StockItem.warehouse_id == warehouse_id, StockItem.product_id.in_(product_ids))
-            .order_by(StockItem.product_id, Shelf.code, InboundOrder.id)
+            .order_by(StockItem.product_id, Rack.code, Shelf.code, InboundOrder.id)
         )
     ).all()
 
     batches: dict[int, dict[int, str]] = defaultdict(dict)
     shelves: dict[int, dict[str, None]] = defaultdict(dict)
-    for product_id, shelf_code, order_id, invoice_number in rows:
-        shelves[product_id][shelf_code] = None
+    for product_id, rack_code, shelf_code, order_id, invoice_number in rows:
+        shelves[product_id][shelf_label(rack_code, shelf_code)] = None
         if order_id is not None:
             batches[product_id][order_id] = invoice_number
     return (

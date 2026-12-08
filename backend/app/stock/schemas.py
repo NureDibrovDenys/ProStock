@@ -32,6 +32,7 @@ class StockItemRow(BaseModel):
     category_name: str | None
     unit_of_measure: str
     batches: list[StockBatchRef]
+    # Полиці зі стелажем: «R-5 · 1», «R-1-2»
     shelves: list[str]
     on_hand: str
     reserved: str
