@@ -241,7 +241,7 @@ class DashboardResponse(BaseModel):
     zones_count: int
     fill_percent: float
 
-    operations_today: int
+    operations_today: int | None 
     active_tasks: int
 
     free_area_m2: float
@@ -252,4 +252,4 @@ class DashboardResponse(BaseModel):
     rack_fill: list[DashboardRackFillResponse]
 
     # Останні складські операції з журналу дій
-    recent_operations: list[DashboardOperationResponse]
+    recent_operations: list[DashboardOperationResponse] | None

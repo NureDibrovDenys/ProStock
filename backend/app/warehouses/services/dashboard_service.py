@@ -6,11 +6,13 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.warehouses.models import Rack, Zone, Warehouse, WarehouseObstacle
-from app.warehouses.schemas import DashboardRackFillResponse
+from app.warehouses.schemas import DashboardRackFillResponse, DashboardResponse
 from app.warehouses.services.fill_service import get_rack_fills, get_warehouse_capacity
 
 from app.core.enums import TaskStatus
 from app.tasks.models import WarehouseTask
+
+from datetime import datetime, timezone
 
 
 async def get_dashboard_structure(
@@ -130,3 +132,48 @@ async def get_active_tasks_count(
     )
 
     return result.scalar_one()
+
+async def get_dashboard(
+    session: AsyncSession,
+    warehouse: Warehouse,
+) -> DashboardResponse:
+    """Формує загальну статистику дашборду складу."""
+
+    # Отримуємо стелажі та кількість зон
+    racks, zones_count = await get_dashboard_structure(
+        session,
+        warehouse.id,
+    )
+
+    # Розраховуємо заповненість складу та окремих стелажів
+    fill_percent, rack_fill = await get_dashboard_fill(
+        session,
+        warehouse.id,
+        racks,
+    )
+
+    # Отримуємо загальну та вільну площу складу
+    total_area_m2, free_area_m2 = await get_dashboard_area(
+        session,
+        warehouse,
+        racks,
+    )
+
+    # Підраховуємо активні складські завдання
+    active_tasks = await get_active_tasks_count(
+        session,
+        warehouse.id,
+    )
+
+    return DashboardResponse(
+        racks_count=len(racks),
+        zones_count=zones_count,
+        fill_percent=fill_percent,
+        operations_today=None,
+        active_tasks=active_tasks,
+        free_area_m2=free_area_m2,
+        total_area_m2=total_area_m2,
+        updated_at=datetime.now(timezone.utc),
+        rack_fill=rack_fill,
+        recent_operations=None,
+    )
