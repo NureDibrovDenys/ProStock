@@ -3,12 +3,22 @@ from __future__ import annotations
 
 import math
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile, status
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    HTTPException,
+    Query,
+    Request,
+    Response,
+    UploadFile,
+    status,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.db import get_async_session
-from app.core.enums import UnitOfMeasure
+from app.core.enums import UnitOfMeasure, AuditEventType, AuditEntityType
 from app.core.rbac import PRODUCT_DELETE_ROLES, PRODUCT_WRITE_ROLES
 from app.products import crud, transfer
 from app.products.schemas import (
@@ -22,6 +32,8 @@ from app.products.schemas import (
     ProductUpdate,
 )
 from app.utils.security import get_current_user, require_roles
+
+from app.logs import crud as audit_crud
 
 # ── Товари ─────────────────────────────────────────────────────────────────
 
@@ -155,7 +167,9 @@ async def download_import_template(
     },
 )
 async def import_products(
+    request: Request,
     file: UploadFile = File(..., description="Файл .csv або .xlsx"),
+    current_user: dict = Depends(get_current_user),
     session: AsyncSession = Depends(get_async_session),
 ):
     """Імпорт товарів із CSV/XLSX зі звітом про помилки по рядках.
@@ -178,6 +192,21 @@ async def import_products(
 
     try:
         report = await transfer.import_products(session, file.filename, content)
+        if report.created or report.updated:
+            await audit_crud.create_audit_log(
+                session,
+                action=AuditEventType.PRODUCTS_IMPORTED,
+                user_id=current_user["id"],
+                entity_type=AuditEntityType.PRODUCT,
+                details={
+                    "filename": report.filename,
+                    "created": report.created,
+                    "updated": report.updated,
+                    "failed": report.failed,
+                },
+                request=request,
+                commit=True,
+            )
     except transfer.ImportFileError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -205,11 +234,27 @@ async def get_product(
     dependencies=[write_guard],
 )
 async def create_product(
+    request: Request,
     payload: ProductCreate,
+    current_user: dict = Depends(get_current_user),
     session: AsyncSession = Depends(get_async_session),
 ):
     try:
         product = await crud.create_product(session, payload)
+        await audit_crud.create_audit_log(
+            session,
+            action=AuditEventType.PRODUCT_CREATED,
+            user_id=current_user["id"],
+            entity_type=AuditEntityType.PRODUCT,
+            entity_id=product.id,
+            details={
+                "sku_code": product.sku_code,
+                "name": product.name,
+                "category_id": product.category_id,
+            },
+            request=request,
+            commit=True,
+        )
     except crud.SkuAlreadyExistsError as exc:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -229,8 +274,10 @@ async def create_product(
     dependencies=[write_guard],
 )
 async def update_product(
+    request: Request,
     product_id: int,
     payload: ProductUpdate,
+    current_user: dict = Depends(get_current_user),
     session: AsyncSession = Depends(get_async_session),
 ):
     product = await crud.get_product(session, product_id)
@@ -238,7 +285,44 @@ async def update_product(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Товар не знайдено")
 
     try:
+        before_state: dict[str, str | int | None] = {
+            "sku_code": product.sku_code,
+            "name": product.name,
+            "category_id": product.category_id,
+            "unit_of_measure": product.unit_of_measure.value,
+            "width": str(product.width),
+            "length": str(product.length),
+            "height": str(product.height),
+            "weight": str(product.weight),
+            "min_stock_level": str(product.min_stock_level) if product.min_stock_level is not None else None,
+            "units_per_package": product.units_per_package,
+        }
         updated = await crud.update_product(session, product, payload)
+        after_state: dict[str, str | int | None] = {
+            "sku_code": updated.sku_code,
+            "name": updated.name,
+            "category_id": updated.category_id,
+            "unit_of_measure": updated.unit_of_measure.value,
+            "width": str(updated.width),
+            "length": str(updated.length),
+            "height": str(updated.height),
+            "weight": str(updated.weight),
+            "min_stock_level": str(updated.min_stock_level) if updated.min_stock_level is not None else None,
+            "units_per_package": updated.units_per_package,
+        }
+        
+        diff = audit_crud.build_diff(before_state, after_state)
+        if diff:
+            await audit_crud.create_audit_log(
+                session,
+                action=AuditEventType.PRODUCT_UPDATED,
+                user_id=current_user["id"],
+                entity_type=AuditEntityType.PRODUCT,
+                entity_id=updated.id,
+                details={"sku_code": updated.sku_code, "changes": diff},
+                request=request,
+                commit=True,
+            )
     except crud.SkuAlreadyExistsError as exc:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -258,13 +342,32 @@ async def update_product(
     dependencies=[delete_guard],
 )
 async def delete_product(
+    request: Request,
     product_id: int,
+    current_user: dict = Depends(get_current_user),
     session: AsyncSession = Depends(get_async_session),
 ):
     product = await crud.get_product(session, product_id)
     if product is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Товар не знайдено")
+    
+    deleted_sku: str = product.sku_code
+    deleted_name: str = product.name
     await crud.delete_product(session, product)
+    await audit_crud.create_audit_log(
+        session,
+        action=AuditEventType.PRODUCT_DELETED,
+        user_id=current_user["id"],
+        entity_type=AuditEntityType.PRODUCT,
+        entity_id=product_id,
+        details={
+            "sku_code": deleted_sku,
+            "name": deleted_name
+        },
+        request=request,
+        commit=True,
+    )
+    
     return None
 
 
