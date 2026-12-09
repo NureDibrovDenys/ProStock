@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+from decimal import Decimal
+
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.warehouses.models import Rack, Zone
+from app.warehouses.models import Rack, Zone, Warehouse, WarehouseObstacle
 from app.warehouses.schemas import DashboardRackFillResponse
 from app.warehouses.services.fill_service import get_rack_fills, get_warehouse_capacity
 
@@ -66,3 +68,42 @@ async def get_dashboard_fill(
         )
 
     return fill_percent, rack_fill
+
+
+
+async def get_dashboard_area(
+    session: AsyncSession,
+    warehouse: Warehouse,
+    racks: list[Rack],
+) -> tuple[float, float]:
+    """Розраховує загальну та вільну площу складу."""
+
+    total_area = warehouse.total_area
+
+    # Розраховуємо сумарну площу всіх стелажів
+    racks_area = sum(
+        (rack.width * rack.length for rack in racks),
+        Decimal("0"),
+    )
+
+    # Отримуємо сумарну площу перешкод конкретного складу
+    result = await session.execute(
+        select(
+            func.coalesce(
+                func.sum(
+                    WarehouseObstacle.width * WarehouseObstacle.length
+                ),
+                0,
+            )
+        )
+        .where(WarehouseObstacle.warehouse_id == warehouse.id)
+    )
+    obstacles_area = result.scalar_one()
+
+    # Вільна площа не може бути від'ємною
+    free_area = max(
+        Decimal("0"),
+        total_area - racks_area - obstacles_area,
+    )
+
+    return float(total_area), float(free_area)
