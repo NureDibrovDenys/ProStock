@@ -29,9 +29,15 @@ COLUMNS = [
 # Номери колонок (з 1) «Фактично», «Резерв», «Доступно», «Мін. залишок»
 NUMERIC_COLUMNS = {6, 7, 8, 9}
 
+_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _safe_text(value: str) -> str:
+    return f"'{value}" if value.startswith(_FORMULA_PREFIXES) else value
+
 
 def _row(item: ProductStock) -> list[object]:
-    return [
+    row = [
         item.sku_code,
         item.product_name,
         item.category_name or "",
@@ -44,6 +50,11 @@ def _row(item: ProductStock) -> list[object]:
         item.unit_of_measure,
         item.updated_at.strftime("%Y-%m-%d %H:%M") if item.updated_at else "",
         "так" if item.below_min else "ні",
+    ]
+
+    return [
+        value if column in NUMERIC_COLUMNS else _safe_text(value)
+        for column, value in enumerate(row, start=1)
     ]
 
 

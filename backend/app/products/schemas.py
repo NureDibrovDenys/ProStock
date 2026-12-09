@@ -12,6 +12,13 @@ from app.core.enums import UnitOfMeasure
 def _clean_str(value: str) -> str:
     return " ".join(value.split()).strip()
 
+_FORMULA_PREFIXES = ("=", "+", "-", "@")
+
+
+def _no_formula(value: str | None) -> str | None:
+    if value and value.startswith(_FORMULA_PREFIXES):
+        raise ValueError("Значення не може починатися з =, +, - або @")
+    return value
 
 class CategoryBase(BaseModel):
     name: str = Field(..., min_length=1, max_length=150, description="Назва категорії")
@@ -90,6 +97,11 @@ class ProductBase(BaseModel):
             raise ValueError('Артикул не може містити лапки, ";" або "\\"')
         return value
 
+    @field_validator("sku_code", "name")
+    @classmethod
+    def no_formula(cls, value: str) -> str:
+        return _no_formula(value)
+
     @field_validator("width", "length", "height", "weight", "min_stock_level", mode="before")
     @classmethod
     def parse_decimal(cls, value):
@@ -130,6 +142,11 @@ class ProductUpdate(BaseModel):
         if not cleaned:
             raise ValueError("Поле не може бути порожнім")
         return cleaned
+
+    @field_validator("sku_code", "name")
+    @classmethod
+    def no_formula(cls, value: str | None) -> str | None:
+        return _no_formula(value)
 
     @field_validator("width", "length", "height", "weight", "min_stock_level", mode="before")
     @classmethod
@@ -209,6 +226,11 @@ class ProductImportRow(BaseModel):
         if not cleaned:
             raise ValueError("Поле не може бути порожнім")
         return cleaned
+
+    @field_validator("sku_code", "name")
+    @classmethod
+    def no_formula(cls, value: str) -> str:
+        return _no_formula(value)
 
     @field_validator("width", "length", "height", "weight", "min_stock_level", mode="before")
     @classmethod
