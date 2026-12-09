@@ -5,12 +5,18 @@ import math
 from datetime import datetime
 from decimal import Decimal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status, Request
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import get_async_session
-from app.core.enums import OrderStatus, OrderType, RoleName
+from app.core.enums import (
+    OrderStatus,
+    OrderType,
+    RoleName,
+    AuditEventType,
+    AuditEntityType
+)
 from app.core.rbac import ADMIN_ROLES, ALL_ROLES
 from app.core.units import volume_m3
 from app.routers.map import _check_warehouse_access
@@ -39,6 +45,8 @@ from app.orders.schemas import (
 from app.products.models import Product
 from app.stock import service as stock_service
 from app.stock.models import StockItem
+
+from app.logs import crud as audit_crud
 
 router: APIRouter = APIRouter(
     prefix="/api/v1/inbound-orders",
@@ -244,6 +252,7 @@ async def create_inbound_order(
     summary=f"Update Inbound Order by ID",
 )
 async def update_inbound_order(
+    request: Request,
     order_id: int,
     data: InboundOrderUpdate,
     current_user: dict = Depends(require_manager_or_admin),
@@ -282,6 +291,19 @@ async def update_inbound_order(
             )
         try:
             canceled = await posting.cancel_posted_inbound_order(session, order)
+            await audit_crud.create_audit_log(
+                session,
+                action=AuditEventType.ORDER_CANCELLED,
+                user_id=current_user["id"],
+                entity_type=AuditEntityType.INBOUND_ORDER,
+                entity_id=canceled.id,
+                details={
+                    "invoice_number": canceled.invoice_number,
+                    "warehouse_id": canceled.warehouse_id,
+                },
+                request=request,
+                commit=True,
+            )
         except posting.OrderCannotBeCanceledError as e:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e)) from e
         return _to_response(await crud.get_inbound_order(session, canceled.id))
@@ -352,6 +374,7 @@ async def delete_inbound_order(
     ),
 )
 async def post_inbound_order(
+    request: Request,
     order_id: int,
     current_user: dict = Depends(require_manager_or_admin),
     session: AsyncSession = Depends(get_async_session),
@@ -368,6 +391,20 @@ async def post_inbound_order(
     try:
         posted = await posting.post_inbound_order(
             session, order, current_user.get("id", 1), placements=placed
+        )
+        await audit_crud.create_audit_log(
+            session,
+            action=AuditEventType.ORDER_POSTED,
+            user_id=current_user["id"],
+            entity_type=AuditEntityType.INBOUND_ORDER,
+            entity_id=posted.id,
+            details={
+                "invoice_number": posted.invoice_number,
+                "warehouse_id": posted.warehouse_id,
+                "lpn_count": len(placed),
+            },
+            request=request,
+            commit=True,
         )
     except posting.OrderCannotBePostedError as e:
         raise HTTPException(
@@ -673,6 +710,7 @@ async def delete_outbound_order(
     ),
 )
 async def post_outbound_order(
+    request: Request,
     order_id: int,
     current_user: dict = Depends(require_manager_or_admin),
     session: AsyncSession = Depends(get_async_session),
@@ -688,6 +726,20 @@ async def post_outbound_order(
     try:
         posted = await posting.post_outbound_order(
             session, order, current_user.get("id", 1)
+        )
+        await audit_crud.create_audit_log(
+            session,
+            action=AuditEventType.ORDER_POSTED,
+            user_id=current_user["id"],
+            entity_type=AuditEntityType.INBOUND_ORDER,
+            entity_id=posted.id,
+            details={
+                "invoice_number": posted.invoice_number,
+                "warehouse_id": posted.warehouse_id,
+                "items_count": len(posted.items),
+            },
+            request=request,
+            commit=True,
         )
     except posting.OrderCannotBePostedError as e:
         raise HTTPException(
