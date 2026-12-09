@@ -208,9 +208,13 @@ async def get_rack_fills(
 async def get_warehouse_capacity(
     session: AsyncSession,
     warehouse_id: int,
+    *,
+    rack_fills: dict[int, RackFill] | None = None,
 ) -> dict[str, Decimal | float]:
     
-    rack_fills = await get_rack_fills(session, warehouse_id)
+    #якзо показники стелажів не розраховані, отримуємо їх 
+    if rack_fills is None:
+        rack_fills = await get_rack_fills(session, warehouse_id)
     total_volume = sum((r.total_volume_m3 for r in rack_fills.values()), ZERO)
     used_volume = sum((r.used_volume_m3 for r in rack_fills.values()), ZERO)
     total_weight = sum((r.total_max_weight_kg for r in rack_fills.values()), ZERO)
