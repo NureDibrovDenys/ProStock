@@ -9,6 +9,9 @@ from app.warehouses.models import Rack, Zone, Warehouse, WarehouseObstacle
 from app.warehouses.schemas import DashboardRackFillResponse
 from app.warehouses.services.fill_service import get_rack_fills, get_warehouse_capacity
 
+from app.core.enums import TaskStatus
+from app.tasks.models import WarehouseTask
+
 
 async def get_dashboard_structure(
     session: AsyncSession,
@@ -107,3 +110,23 @@ async def get_dashboard_area(
     )
 
     return float(total_area), float(free_area)
+
+
+async def get_active_tasks_count(
+    session: AsyncSession,
+    warehouse_id: int,
+) -> int:
+    """Повертає кількість активних завдань конкретного складу."""
+
+    # Не враховуємо завершені та скасовані завдання
+    result = await session.execute(
+        select(func.count(WarehouseTask.id))
+        .where(
+            WarehouseTask.warehouse_id == warehouse_id,
+            WarehouseTask.task_status.notin_(
+                (TaskStatus.COMPLETED, TaskStatus.CANCELED)
+            ),
+        )
+    )
+
+    return result.scalar_one()
