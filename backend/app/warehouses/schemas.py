@@ -5,6 +5,8 @@ from decimal import Decimal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from app.core.enums import LpnStatus
+
 class WarehouseBase(BaseModel):
     name: str = Field(
         ...,
@@ -215,3 +217,26 @@ class ShelfResponse(BaseModel):
     free_weight_kg: float = 0.0
     items_count: int = 0
     overloaded: bool = False
+
+class ShelfStockItemResponse(BaseModel):
+    stock_item_id: int
+    product_id: int
+    product_name: str
+    sku_code: str
+    quantity: Decimal
+    package_type: str
+    lpn_container_id: int | None = None
+
+
+class ShelfLpnResponse(BaseModel):
+    lpn_container_id: int
+    qr: str
+    quantity: Decimal | None
+    status: LpnStatus
+
+
+class ShelfContentsResponse(BaseModel):
+    shelf_id: int
+    shelf_code: str
+    items: list[ShelfStockItemResponse]
+    lpn_containers: list[ShelfLpnResponse]
