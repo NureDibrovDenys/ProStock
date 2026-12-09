@@ -21,6 +21,7 @@ from app.orders.router import (
     stock_router as stock_router,
 )
 from app.tasks.router import tasks_router
+from app.logs.router import router as logs_router
 
 logging.basicConfig(
     level=logging.DEBUG if settings.DEBUG else logging.INFO,
@@ -70,6 +71,7 @@ app.include_router(outbound_orders_router)
 app.include_router(orders_router)
 app.include_router(stock_router)
 app.include_router(tasks_router)
+app.include_router(logs_router)
 
 @app.get("/")
 def root():
