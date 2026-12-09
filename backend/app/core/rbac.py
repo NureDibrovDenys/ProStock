@@ -48,6 +48,9 @@ ORDER_MANAGE_ROLES: frozenset[RoleName] = ADMIN_ROLES | {RoleName.WAREHOUSE_MANA
 # (mirrors 'require_write' in app/warehouses/router.py)
 SHELF_MANAGE_ROLES: frozenset[RoleName] = ADMIN_ROLES | {RoleName.WAREHOUSE_MANAGER}
 
+# Audit logs -- root and admin only
+AUDIT_LOG_READ_ROLES: frozenset[RoleName] = ADMIN_ROLES
+
 
 def permissions_for(role_name: RoleName | str) -> dict[str, bool]:
     """
@@ -72,6 +75,7 @@ def permissions_for(role_name: RoleName | str) -> dict[str, bool]:
             "directories_manage": False,
             "orders_manage": False,
             "shelves_manage": False,
+            "audit_log_read": False,
         }
     
     return {
@@ -86,4 +90,5 @@ def permissions_for(role_name: RoleName | str) -> dict[str, bool]:
         "directories_manage": role_enum in DIRECTORY_MANAGE_ROLES,
         "orders_manage": role_enum in ORDER_MANAGE_ROLES,
         "shelves_manage": role_enum in SHELF_MANAGE_ROLES,
+        "audit_log_read": role_enum in AUDIT_LOG_READ_ROLES,
     }
