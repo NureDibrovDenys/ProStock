@@ -1,7 +1,7 @@
 
 from __future__ import annotations
 
-from sqlalchemy import select
+from sqlalchemy import and_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.enums import LpnStatus
@@ -20,7 +20,7 @@ async def get_shelf_contents(
     warehouse_id: int,
     shelf: Shelf,
 ) -> ShelfContentsResponse:
-    """Повертає фактичні залишки та LPN, пов'язані з полицею."""
+    """Повертає залишки товарів за партіями та LPN полиці."""
 
     stock_stmt = (
         select(
@@ -30,8 +30,18 @@ async def get_shelf_contents(
             Product.sku_code,
             StockItem.quantity,
             StockItem.package_type,
+            StockItem.lpn_container_id,
+            LpnContainer.qr,
         )
         .join(Product, Product.id == StockItem.product_id)
+        .outerjoin(
+            LpnContainer,
+            and_(
+                LpnContainer.id == StockItem.lpn_container_id,
+                LpnContainer.warehouse_id == warehouse_id,
+                LpnContainer.shelf_id == shelf.id,
+            ),
+        )
         .where(
             StockItem.warehouse_id == warehouse_id,
             StockItem.shelf_id == shelf.id,
@@ -50,6 +60,8 @@ async def get_shelf_contents(
             sku_code=sku_code,
             quantity=quantity,
             package_type=package_type,
+            lpn_container_id=lpn_container_id,
+            batch=batch,
         )
         for (
             stock_item_id,
@@ -58,6 +70,8 @@ async def get_shelf_contents(
             sku_code,
             quantity,
             package_type,
+            lpn_container_id,
+            batch,
         ) in stock_rows
     ]
 

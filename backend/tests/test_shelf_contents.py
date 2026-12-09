@@ -386,8 +386,21 @@ async def test_contents_after_real_putaway(client: AsyncClient):
 
         data = response.json()
 
+        containers_by_id = {
+            container["lpn_container_id"]: container
+            for container in data["lpn_containers"]
+        }
+
         for item in data["items"]:
             assert item["product_id"] == fixture["product_id"]
+
+            lpn_id = item["lpn_container_id"]
+
+            assert lpn_id is not None
+            assert lpn_id in containers_by_id
+            assert item["batch"] == containers_by_id[lpn_id]["qr"]
+            assert containers_by_id[lpn_id]["status"] == "stored"
+
             total += Decimal(item["quantity"])
 
         stored_containers.extend(data["lpn_containers"])
@@ -398,3 +411,118 @@ async def test_contents_after_real_putaway(client: AsyncClient):
         container["status"] == "stored"
         for container in stored_containers
     )
+
+async def test_legacy_stock_without_batch(client: AsyncClient):
+    token = await login(client, ADMIN)
+    fixture = await create_fixture(client, token)
+    shelf_id = fixture["shelf_ids"][0]
+
+    await add_stock(fixture, shelf_id, "5")
+
+    response = await client.get(
+        contents_url(fixture, shelf_id),
+        headers=auth(token),
+    )
+
+    assert response.status_code == 200, response.text
+
+    items = response.json()["items"]
+
+    assert len(items) == 1
+    assert items[0]["lpn_container_id"] is None
+    assert items[0]["batch"] is None
+    assert Decimal(items[0]["quantity"]) == Decimal("5")
+
+
+async def test_same_product_different_batches(client: AsyncClient):
+    token = await login(client, ADMIN)
+    fixture = await create_fixture(client, token)
+    shelf_id = fixture["shelf_ids"][0]
+
+    # Старий залишок без партії.
+    await add_stock(fixture, shelf_id, "5")
+
+    first_qr = unique("LPN")
+    second_qr = unique("LPN")
+
+    async with async_session_maker() as session:
+        first_lpn = LpnContainer(
+            warehouse_id=fixture["warehouse_id"],
+            shelf_id=shelf_id,
+            quantity=Decimal("10"),
+            qr=first_qr,
+            status=LpnStatus.STORED,
+        )
+
+        second_lpn = LpnContainer(
+            warehouse_id=fixture["warehouse_id"],
+            shelf_id=shelf_id,
+            quantity=Decimal("20"),
+            qr=second_qr,
+            status=LpnStatus.STORED,
+        )
+
+        session.add_all([first_lpn, second_lpn])
+        await session.flush()
+
+        first_id = first_lpn.id
+        second_id = second_lpn.id
+
+        session.add_all([
+            StockItem(
+                warehouse_id=fixture["warehouse_id"],
+                shelf_id=shelf_id,
+                product_id=fixture["product_id"],
+                quantity=Decimal("10"),
+                package_type="box",
+                lpn_container_id=first_id,
+            ),
+            StockItem(
+                warehouse_id=fixture["warehouse_id"],
+                shelf_id=shelf_id,
+                product_id=fixture["product_id"],
+                quantity=Decimal("20"),
+                package_type="box",
+                lpn_container_id=second_id,
+            ),
+        ])
+
+        await session.commit()
+
+    response = await client.get(
+        contents_url(fixture, shelf_id),
+        headers=auth(token),
+    )
+
+    assert response.status_code == 200, response.text
+
+    data = response.json()
+
+    assert len(data["items"]) == 3
+    assert len(data["lpn_containers"]) == 2
+
+    items = {
+        item["lpn_container_id"]: item
+        for item in data["items"]
+    }
+
+    assert set(items) == {None, first_id, second_id}
+
+    assert items[None]["batch"] is None
+    assert Decimal(items[None]["quantity"]) == Decimal("5")
+
+    assert items[first_id]["batch"] == first_qr
+    assert Decimal(items[first_id]["quantity"]) == Decimal("10")
+
+    assert items[second_id]["batch"] == second_qr
+    assert Decimal(items[second_id]["quantity"]) == Decimal("20")
+
+    assert all(
+        item["product_id"] == fixture["product_id"]
+        for item in items.values()
+    )
+
+    assert sum(
+        Decimal(item["quantity"])
+        for item in items.values()
+    ) == Decimal("35")

@@ -226,6 +226,7 @@ class ShelfStockItemResponse(BaseModel):
     quantity: Decimal
     package_type: str
     lpn_container_id: int | None = None
+    batch: str | None = None
 
 
 class ShelfLpnResponse(BaseModel):
