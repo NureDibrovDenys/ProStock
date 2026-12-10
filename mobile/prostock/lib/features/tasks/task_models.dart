@@ -380,3 +380,261 @@ class ShelfInfo {
   final bool isOccupied;
   final double fillPercent;
 }
+
+/// Позиція товару на полиці (відповідь `/api/v1/scan/lookup`).
+class ShelfStockItem {
+  const ShelfStockItem({
+    required this.productId,
+    required this.productName,
+    required this.skuCode,
+    required this.packageType,
+    required this.unitOfMeasure,
+    required this.quantity,
+  });
+
+  factory ShelfStockItem.fromJson(Map<String, dynamic> json) {
+    return ShelfStockItem(
+      productId: json['product_id'] as int,
+      productName: json['product_name'] as String? ?? '',
+      skuCode: json['sku_code'] as String? ?? '',
+      packageType: json['package_type'] as String? ?? '',
+      unitOfMeasure: json['unit_of_measure'] as String? ?? '',
+      quantity: json['quantity']?.toString() ?? '0',
+    );
+  }
+
+  final int productId;
+  final String productName;
+  final String skuCode;
+  final String packageType;
+  final String unitOfMeasure;
+  final String quantity;
+}
+
+/// LPN-контейнер, що зберігається на полиці.
+class ShelfLpnItem {
+  const ShelfLpnItem({
+    required this.id,
+    required this.qr,
+    required this.status,
+    this.productId,
+    this.productName = '',
+    this.skuCode = '',
+    this.packageType = '',
+    this.quantity = '0',
+  });
+
+  factory ShelfLpnItem.fromJson(Map<String, dynamic> json) {
+    return ShelfLpnItem(
+      id: json['lpn_container_id'] as int,
+      qr: json['qr'] as String? ?? '',
+      status: parseLpnStatus(json['status'] as String?) ?? LpnStatus.stored,
+      productId: json['product_id'] as int?,
+      productName: json['product_name'] as String? ?? '',
+      skuCode: json['sku_code'] as String? ?? '',
+      packageType: json['package_type'] as String? ?? '',
+      quantity: json['quantity']?.toString() ?? '0',
+    );
+  }
+
+  final int id;
+  final String qr;
+  final LpnStatus status;
+  final int? productId;
+  final String productName;
+  final String skuCode;
+  final String packageType;
+  final String quantity;
+}
+
+/// Картка полиці за QR (`/api/v1/scan/lookup`).
+class ShelfLookup {
+  const ShelfLookup({
+    required this.shelfId,
+    required this.warehouseId,
+    required this.rackCode,
+    required this.shelfCode,
+    required this.qr,
+    required this.status,
+    this.inactiveReason,
+    this.volumeFillPercent = 0,
+    this.weightFillPercent = 0,
+    this.usedVolumeM3 = 0,
+    this.totalVolumeM3 = 0,
+    this.usedWeightKg = 0,
+    this.maxWeightKg = 0,
+    this.items = const [],
+    this.lpns = const [],
+  });
+
+  factory ShelfLookup.fromJson(Map<String, dynamic> json) {
+    return ShelfLookup(
+      shelfId: json['shelf_id'] as int,
+      warehouseId: json['warehouse_id'] as int,
+      rackCode: json['rack_code'] as String? ?? '',
+      shelfCode: json['shelf_code'] as String? ?? '',
+      qr: json['qr'] as String? ?? '',
+      status: json['status'] as String? ?? 'active',
+      inactiveReason: json['inactive_reason'] as String?,
+      volumeFillPercent: (json['volume_fill_percent'] as num?)?.toDouble() ?? 0,
+      weightFillPercent: (json['weight_fill_percent'] as num?)?.toDouble() ?? 0,
+      usedVolumeM3: (json['used_volume_m3'] as num?)?.toDouble() ?? 0,
+      totalVolumeM3: (json['total_volume_m3'] as num?)?.toDouble() ?? 0,
+      usedWeightKg: (json['used_weight_kg'] as num?)?.toDouble() ?? 0,
+      maxWeightKg: (json['max_weight_kg'] as num?)?.toDouble() ?? 0,
+      items: (json['items'] as List<dynamic>? ?? [])
+          .map((e) => ShelfStockItem.fromJson(e as Map<String, dynamic>))
+          .toList(),
+      lpns: (json['lpns'] as List<dynamic>? ?? [])
+          .map((e) => ShelfLpnItem.fromJson(e as Map<String, dynamic>))
+          .toList(),
+    );
+  }
+
+  final int shelfId;
+  final int warehouseId;
+  final String rackCode;
+  final String shelfCode;
+  final String qr;
+  final String status;
+  final String? inactiveReason;
+  final double volumeFillPercent;
+  final double weightFillPercent;
+  final double usedVolumeM3;
+  final double totalVolumeM3;
+  final double usedWeightKg;
+  final double maxWeightKg;
+  final List<ShelfStockItem> items;
+  final List<ShelfLpnItem> lpns;
+}
+
+/// Картка LPN-контейнера за QR (`/api/v1/scan/lookup`).
+class LpnLookup {
+  const LpnLookup({
+    required this.id,
+    required this.warehouseId,
+    required this.qr,
+    required this.status,
+    this.productId,
+    this.productName = '',
+    this.skuCode = '',
+    this.packageType = '',
+    this.unitOfMeasure = '',
+    this.quantity = '0',
+    this.shelfId,
+    this.shelfCode,
+    this.shelfQr,
+    this.rackCode,
+    this.taskId,
+    this.targetShelfCode,
+    this.targetRackCode,
+  });
+
+  factory LpnLookup.fromJson(Map<String, dynamic> json) {
+    return LpnLookup(
+      id: json['lpn_container_id'] as int,
+      warehouseId: json['warehouse_id'] as int,
+      qr: json['qr'] as String? ?? '',
+      status: parseLpnStatus(json['status'] as String?) ?? LpnStatus.planned,
+      productId: json['product_id'] as int?,
+      productName: json['product_name'] as String? ?? '',
+      skuCode: json['sku_code'] as String? ?? '',
+      packageType: json['package_type'] as String? ?? '',
+      unitOfMeasure: json['unit_of_measure'] as String? ?? '',
+      quantity: json['quantity']?.toString() ?? '0',
+      shelfId: json['shelf_id'] as int?,
+      shelfCode: json['shelf_code'] as String?,
+      shelfQr: json['shelf_qr'] as String?,
+      rackCode: json['rack_code'] as String?,
+      taskId: json['task_id'] as int?,
+      targetShelfCode: json['target_shelf_code'] as String?,
+      targetRackCode: json['target_rack_code'] as String?,
+    );
+  }
+
+  final int id;
+  final int warehouseId;
+  final String qr;
+  final LpnStatus status;
+  final int? productId;
+  final String productName;
+  final String skuCode;
+  final String packageType;
+  final String unitOfMeasure;
+  final String quantity;
+  final int? shelfId;
+  final String? shelfCode;
+  final String? shelfQr;
+  final String? rackCode;
+  final int? taskId;
+  final String? targetShelfCode;
+  final String? targetRackCode;
+}
+
+enum ScanLookupType { shelf, lpn }
+
+class ScanLookupResult {
+  const ScanLookupResult({required this.type, this.shelf, this.lpn});
+
+  factory ScanLookupResult.fromJson(Map<String, dynamic> json) {
+    final typeStr = json['type'] as String? ?? 'shelf';
+    final type = typeStr == 'lpn' ? ScanLookupType.lpn : ScanLookupType.shelf;
+    return ScanLookupResult(
+      type: type,
+      shelf: json['shelf'] != null
+          ? ShelfLookup.fromJson(json['shelf'] as Map<String, dynamic>)
+          : null,
+      lpn: json['lpn'] != null
+          ? LpnLookup.fromJson(json['lpn'] as Map<String, dynamic>)
+          : null,
+    );
+  }
+
+  final ScanLookupType type;
+  final ShelfLookup? shelf;
+  final LpnLookup? lpn;
+}
+
+class StockMoveResult {
+  const StockMoveResult({
+    required this.message,
+    required this.fromShelfId,
+    required this.fromShelfCode,
+    required this.toShelfId,
+    required this.toShelfCode,
+    required this.toRackCode,
+    required this.toShelfQr,
+    required this.productId,
+    required this.productName,
+    required this.quantity,
+    this.lpnContainerId,
+  });
+
+  factory StockMoveResult.fromJson(Map<String, dynamic> json) {
+    return StockMoveResult(
+      message: json['message'] as String? ?? '',
+      fromShelfId: json['from_shelf_id'] as int,
+      fromShelfCode: json['from_shelf_code'] as String? ?? '',
+      toShelfId: json['to_shelf_id'] as int,
+      toShelfCode: json['to_shelf_code'] as String? ?? '',
+      toRackCode: json['to_rack_code'] as String? ?? '',
+      toShelfQr: json['to_shelf_qr'] as String? ?? '',
+      productId: json['product_id'] as int,
+      productName: json['product_name'] as String? ?? '',
+      quantity: json['quantity']?.toString() ?? '0',
+      lpnContainerId: json['lpn_container_id'] as int?,
+    );
+  }
+
+  final String message;
+  final int fromShelfId;
+  final String fromShelfCode;
+  final int toShelfId;
+  final String toShelfCode;
+  final String toRackCode;
+  final String toShelfQr;
+  final int productId;
+  final String productName;
+  final String quantity;
+  final int? lpnContainerId;
+}

@@ -22,11 +22,15 @@ class ScannerScreen extends StatefulWidget {
   const ScannerScreen({
     super.key,
     required this.repository,
+    this.taskId,
+    this.initialTask,
     this.onExit,
     this.isActive = true,
   });
 
   final TasksApi repository;
+  final int? taskId;
+  final WarehouseTask? initialTask;
   final VoidCallback? onExit;
   final bool isActive;
 
@@ -165,12 +169,22 @@ class _ScannerScreenState extends State<ScannerScreen> {
   }
 
   Future<void> _load() async {
-    setState(() {
-      _loading = true;
-      _loadError = null;
-    });
+    final initial = widget.initialTask;
+    if (initial != null && _task == null) {
+      setState(() {
+        _task = initial;
+        _loading = false;
+      });
+    } else {
+      setState(() {
+        _loading = true;
+        _loadError = null;
+      });
+    }
     try {
-      final active = await _findActiveTask();
+      final active = widget.taskId != null
+          ? await widget.repository.task(widget.taskId!)
+          : await _findActiveTask();
       if (!mounted) return;
       setState(() {
         _task = active;
@@ -188,6 +202,14 @@ class _ScannerScreenState extends State<ScannerScreen> {
         _loadError = e.message;
         _loading = false;
       });
+    }
+  }
+
+  void _exit() {
+    if (widget.onExit != null) {
+      widget.onExit!();
+    } else {
+      Navigator.of(context).maybePop();
     }
   }
 
@@ -340,25 +362,28 @@ class _ScannerScreenState extends State<ScannerScreen> {
   Widget build(BuildContext context) {
     // Після останнього кроку поточного кроку вже немає, але показуємо підсумок
     final hasWork = _task != null && (_step != null || _stepDone);
-    return Column(
-      children: [
-        Expanded(
-          child: Container(
-            width: double.infinity,
-            color: _dark,
-            child: _loading
-                ? const Center(
-                    child: CircularProgressIndicator(color: _frameIdle),
-                  )
-                : _loadError != null
-                    ? _LoadError(message: _loadError!, onRetry: _load)
-                    : !hasWork
-                        ? _NoActiveTask(onExit: widget.onExit)
-                        : _buildScannerArea(),
+    return Scaffold(
+      backgroundColor: _dark,
+      body: Column(
+        children: [
+          Expanded(
+            child: Container(
+              width: double.infinity,
+              color: _dark,
+              child: _loading
+                  ? const Center(
+                      child: CircularProgressIndicator(color: _frameIdle),
+                    )
+                  : _loadError != null
+                      ? _LoadError(message: _loadError!, onRetry: _load)
+                      : !hasWork
+                          ? _NoActiveTask(onExit: _exit)
+                          : _buildScannerArea(),
+            ),
           ),
-        ),
-        if (!_loading && _loadError == null && hasWork) _buildSheet(),
-      ],
+          if (!_loading && _loadError == null && hasWork) _buildSheet(),
+        ],
+      ),
     );
   }
 
@@ -417,7 +442,7 @@ class _ScannerScreenState extends State<ScannerScreen> {
               children: [
                 _RoundButton(
                   icon: Icons.close,
-                  onTap: widget.onExit,
+                  onTap: _exit,
                 ),
                 Expanded(
                   child: Center(
@@ -738,8 +763,8 @@ class _ScannerScreenState extends State<ScannerScreen> {
       const SizedBox(height: 12),
       if (_taskCompleted)
         FilledButton(
-          onPressed: widget.onExit,
-          child: const Text('На головну'),
+          onPressed: _exit,
+          child: Text(widget.taskId != null ? 'До завдання' : 'На головну'),
         )
       else
         FilledButton.icon(
