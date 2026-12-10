@@ -28,6 +28,19 @@ abstract interface class TasksApi {
 
   /// Полиці стелажа із заповненістю — список біля цільової полиці.
   Future<List<ShelfInfo>> rackShelves(int warehouseId, String rackCode);
+
+  /// Вільний пошук полиці або LPN-контейнера за QR-кодом.
+  Future<ScanLookupResult> lookupQr(String qr);
+
+  /// Переміщення товару або LPN-контейнера на іншу полицю.
+  Future<StockMoveResult> moveStock({
+    required String toShelfQr,
+    int? lpnContainerId,
+    int? fromShelfId,
+    int? productId,
+    String? packageType,
+    String? quantity,
+  });
 }
 
 const kTaskPageSize = 20;
@@ -145,6 +158,46 @@ class TasksRepository implements TasksApi {
       return (response.data ?? [])
           .map((item) => ShelfInfo.fromJson(item as Map<String, dynamic>))
           .toList();
+    } on DioException catch (e) {
+      throw ApiException.fromDio(e);
+    }
+  }
+
+  @override
+  Future<ScanLookupResult> lookupQr(String qr) async {
+    try {
+      final response = await _api.dio.get<Map<String, dynamic>>(
+        '/scan/lookup',
+        queryParameters: {'qr': qr},
+      );
+      return ScanLookupResult.fromJson(response.data!);
+    } on DioException catch (e) {
+      throw ApiException.fromDio(e);
+    }
+  }
+
+  @override
+  Future<StockMoveResult> moveStock({
+    required String toShelfQr,
+    int? lpnContainerId,
+    int? fromShelfId,
+    int? productId,
+    String? packageType,
+    String? quantity,
+  }) async {
+    try {
+      final response = await _api.dio.post<Map<String, dynamic>>(
+        '/stock/move',
+        data: {
+          'to_shelf_qr': toShelfQr,
+          'lpn_container_id': ?lpnContainerId,
+          'from_shelf_id': ?fromShelfId,
+          'product_id': ?productId,
+          'package_type': ?packageType,
+          'quantity': ?quantity,
+        },
+      );
+      return StockMoveResult.fromJson(response.data!);
     } on DioException catch (e) {
       throw ApiException.fromDio(e);
     }

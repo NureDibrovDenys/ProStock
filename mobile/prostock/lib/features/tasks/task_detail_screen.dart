@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import '../../core/api_exception.dart';
 import '../../core/theme.dart';
 import 'qr_scan_screen.dart';
+import 'scanner_screen.dart';
 import 'task_models.dart';
 import 'tasks_repository.dart';
 
@@ -150,6 +151,20 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
     } finally {
       if (mounted) setState(() => _busy = false);
     }
+  }
+
+  Future<void> _openContinuousScanner(WarehouseTask task) async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        fullscreenDialog: true,
+        builder: (_) => ScannerScreen(
+          repository: widget.repository,
+          taskId: task.id,
+          initialTask: task,
+        ),
+      ),
+    );
+    if (mounted) await _load();
   }
 
   Future<String?> _manualQrDialog({required bool isLpn, String? hint}) async {
@@ -367,7 +382,21 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
                   if (current.phase == StepPhase.lpn ||
                       current.phase == StepPhase.shelf) ...[
                     FilledButton.icon(
+                      onPressed: _busy ? null : () => _openContinuousScanner(task),
+                      icon: const Icon(Icons.qr_code_scanner),
+                      label: const Text('Покроковий сканер'),
+                    ),
+                    const SizedBox(height: 8),
+                    OutlinedButton.icon(
                       onPressed: _busy ? null : () => _scanQr(task, current),
+                      style: OutlinedButton.styleFrom(
+                        minimumSize: const Size.fromHeight(48),
+                        side: const BorderSide(color: AppColors.border),
+                        foregroundColor: AppColors.text,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                      ),
                       icon: const Icon(Icons.photo_camera),
                       label: Text(
                         current.phase == StepPhase.lpn

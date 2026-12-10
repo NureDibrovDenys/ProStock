@@ -3,7 +3,7 @@ import 'package:flutter/material.dart';
 import '../../core/theme.dart';
 import '../auth/auth_controller.dart';
 import '../profile/profile_screen.dart';
-import '../tasks/scanner_screen.dart';
+import '../scanner/free_scanner_screen.dart';
 import '../tasks/task_queue_screen.dart';
 import '../tasks/tasks_repository.dart';
 
@@ -21,19 +21,11 @@ class HomeScreen extends StatefulWidget {
 class _HomeScreenState extends State<HomeScreen> {
   late final TasksRepository _repository;
   int _index = 0;
-  int _queueVersion = 0;
 
   @override
   void initState() {
     super.initState();
     _repository = TasksRepository(widget.auth.api);
-  }
-
-  void _exitScanner() {
-    setState(() {
-      _index = 0;
-      _queueVersion++;
-    });
   }
 
   @override
@@ -43,24 +35,20 @@ class _HomeScreenState extends State<HomeScreen> {
         index: _index,
         children: [
           TaskQueueScreen(
-            key: ValueKey(_queueVersion),
             repository: _repository,
             user: widget.auth.user,
           ),
-          ScannerScreen(
+          FreeScannerScreen(
             repository: _repository,
-            onExit: _exitScanner,
             isActive: _index == 1,
           ),
           ProfileScreen(auth: widget.auth),
         ],
       ),
-      bottomNavigationBar: _index == 1
-          ? null
-          : _BottomBar(
-              index: _index,
-              onTap: (index) => setState(() => _index = index),
-            ),
+      bottomNavigationBar: _BottomBar(
+        index: _index,
+        onTap: (index) => setState(() => _index = index),
+      ),
     );
   }
 }

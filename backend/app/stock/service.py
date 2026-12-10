@@ -13,6 +13,7 @@ from sqlalchemy.orm import selectinload
 from app.core.enums import (
     LPN_RESERVING_STATUSES,
     LpnStatus,
+    ShelfStatus,
     StockMovementType,
     UnitOfMeasure,
 )
@@ -539,6 +540,7 @@ def _put_on_shelf(
     quantity: Decimal,
     user_id: int | None,
     order_id: int | None,
+    movement_type: StockMovementType = StockMovementType.INBOUND_ORDER,
 ) -> None:
     """Додає кількість на полицю і пише рух приходу; ``existing`` - уже завантажені залишки."""
 
@@ -563,7 +565,7 @@ def _put_on_shelf(
             shelf_id=shelf_id,
             warehouse_id=warehouse_id,
             quantity=quantity,
-            movement_type=StockMovementType.INBOUND_ORDER,
+            movement_type=movement_type,
             order_id=order_id,
             created_by_user_id=user_id,
         )
@@ -580,6 +582,7 @@ async def store_on_shelf(
     quantity: Decimal,
     user_id: int | None = None,
     order_id: int | None = None,
+    movement_type: StockMovementType = StockMovementType.INBOUND_ORDER,
 ) -> None:
     """Зараховує одну партію на полицю: так завершується крок розміщення LPN."""
 
@@ -603,6 +606,7 @@ async def store_on_shelf(
         quantity=quantity,
         user_id=user_id,
         order_id=order_id,
+        movement_type=movement_type,
     )
     await session.flush()
 
@@ -794,3 +798,208 @@ async def create_lpn_container(
     await session.flush()
 
     return container
+
+
+class MoveStockError(StockError):
+    """Помилка переміщення товару між полицями (404 / 409 / 422)."""
+
+    def __init__(self, detail: str, status_code: int = 409):
+        self.detail = detail
+        self.status_code = status_code
+        super().__init__(detail)
+
+
+@dataclass(frozen=True)
+class MoveResult:
+    from_shelf_id: int
+    from_shelf_code: str
+    to_shelf_id: int
+    to_shelf_code: str
+    to_rack_code: str
+    to_shelf_qr: str
+    product_id: int
+    product_name: str
+    quantity: Decimal
+    lpn_container_id: int | None = None
+
+
+async def move_stock(
+    session: AsyncSession,
+    *,
+    user_id: int,
+    to_shelf_qr: str,
+    warehouse_id: int | None = None,
+    lpn_container_id: int | None = None,
+    from_shelf_id: int | None = None,
+    product_id: int | None = None,
+    package_type: str | None = None,
+    quantity: Decimal | None = None,
+) -> MoveResult:
+    """Переміщує LPN-контейнер або кількість товару з однієї полиці на іншу."""
+
+    from app.orders.models import InboundOrderItem
+
+    container: LpnContainer | None = None
+    if lpn_container_id is not None:
+        container = await session.scalar(
+            select(LpnContainer)
+            .where(LpnContainer.id == lpn_container_id)
+            .with_for_update()
+        )
+        if container is None:
+            raise MoveStockError("LPN-контейнер не знайдено", status_code=404)
+        if warehouse_id is not None and container.warehouse_id != warehouse_id:
+            raise MoveStockError("LPN-контейнер належить іншому складу", status_code=403)
+        if container.status != LpnStatus.STORED or container.shelf_id is None:
+            raise MoveStockError(
+                "Можна переміщувати лише розміщений (stored) LPN-контейнер",
+                status_code=409,
+            )
+        if container.inbound_order_item_id is None or container.quantity is None:
+            raise MoveStockError(
+                "LPN-контейнер не містить інформації про товар або кількість",
+                status_code=409,
+            )
+        order_item = await session.get(InboundOrderItem, container.inbound_order_item_id)
+        if order_item is None:
+            raise MoveStockError("Позицію накладної для LPN не знайдено", status_code=404)
+        warehouse_id = container.warehouse_id
+        from_shelf_id = container.shelf_id
+        product_id = order_item.product_id
+        package_type = order_item.package_type
+        quantity = Decimal(str(container.quantity))
+
+    assert from_shelf_id is not None
+    assert product_id is not None
+    assert package_type is not None
+    assert quantity is not None
+
+    from_row = (
+        await session.execute(
+            select(Shelf, Rack)
+            .join(Rack, Shelf.rack_id == Rack.id)
+            .where(Shelf.id == from_shelf_id)
+        )
+    ).first()
+    if from_row is None:
+        raise MoveStockError("Вихідну полицю не знайдено", status_code=404)
+    from_shelf, from_rack = from_row
+
+    if warehouse_id is not None and from_rack.warehouse_id != warehouse_id:
+        raise MoveStockError("Вихідна полиця належить іншому складу", status_code=403)
+    target_warehouse_id = from_rack.warehouse_id
+
+    to_row = (
+        await session.execute(
+            select(Shelf, Rack)
+            .join(Rack, Shelf.rack_id == Rack.id)
+            .where(
+                Rack.warehouse_id == target_warehouse_id,
+                Shelf.qr == to_shelf_qr.strip(),
+            )
+        )
+    ).first()
+    if to_row is None:
+        raise MoveStockError(
+            f"Цільову полицю з QR '{to_shelf_qr}' не знайдено на складі",
+            status_code=404,
+        )
+    to_shelf, to_rack = to_row
+
+    if to_shelf.id == from_shelf.id:
+        raise MoveStockError("Товар вже знаходиться на цій полиці", status_code=422)
+    if to_shelf.status != ShelfStatus.ACTIVE:
+        raise MoveStockError(
+            f"Полиця {to_rack.code} · {to_shelf.code} не активна",
+            status_code=409,
+        )
+
+    stock_item = await session.scalar(
+        select(StockItem)
+        .where(
+            StockItem.shelf_id == from_shelf.id,
+            StockItem.product_id == product_id,
+            StockItem.package_type == package_type,
+        )
+        .with_for_update()
+    )
+    if stock_item is None or Decimal(str(stock_item.quantity)) < quantity:
+        available = Decimal(str(stock_item.quantity)) if stock_item else ZERO
+        raise MoveStockError(
+            f"Недостатньо залишку на полиці {from_shelf.code}: доступно {available}, потрібно {quantity}",
+            status_code=409,
+        )
+
+    product = await session.get(Product, product_id)
+    if product is None:
+        raise MoveStockError("Товар не знайдено", status_code=404)
+
+    if not _fits_dimensions(product, to_shelf):
+        raise MoveStockError(
+            f"Габарити товару перевищують розміри полиці {to_rack.code} · {to_shelf.code}",
+            status_code=409,
+        )
+
+    used_map = await _used_capacity(session, target_warehouse_id, for_update=True)
+    used_vol, used_weight = used_map.get(to_shelf.id, (ZERO, ZERO))
+    add_vol = volume_m3(product.width, product.length, product.height) * quantity
+    add_weight = Decimal(str(product.weight)) * quantity
+    shelf_vol = volume_m3(to_shelf.width, to_shelf.length, to_shelf.height)
+    max_weight = Decimal(str(to_shelf.max_weight))
+
+    if used_vol + add_vol > shelf_vol:
+        raise MoveStockError(
+            f"Недостатньо об'єму на полиці {to_rack.code} · {to_shelf.code}",
+            status_code=409,
+        )
+    if used_weight + add_weight > max_weight:
+        raise MoveStockError(
+            f"Перевищено максимальну вагу полиці {to_rack.code} · {to_shelf.code}",
+            status_code=409,
+        )
+
+    remaining = Decimal(str(stock_item.quantity)) - quantity
+    if remaining <= 0:
+        await session.delete(stock_item)
+    else:
+        stock_item.quantity = remaining
+
+    session.add(
+        StockMovement(
+            product_id=product_id,
+            shelf_id=from_shelf.id,
+            warehouse_id=target_warehouse_id,
+            quantity=-quantity,
+            movement_type=StockMovementType.MANUAL,
+            created_by_user_id=user_id,
+        )
+    )
+
+    await store_on_shelf(
+        session,
+        target_warehouse_id,
+        product_id=product_id,
+        package_type=package_type,
+        shelf_id=to_shelf.id,
+        quantity=quantity,
+        user_id=user_id,
+        movement_type=StockMovementType.MANUAL,
+    )
+
+    if container is not None:
+        container.shelf_id = to_shelf.id
+
+    await session.commit()
+
+    return MoveResult(
+        from_shelf_id=from_shelf.id,
+        from_shelf_code=from_shelf.code,
+        to_shelf_id=to_shelf.id,
+        to_shelf_code=to_shelf.code,
+        to_rack_code=to_rack.code,
+        to_shelf_qr=to_shelf.qr,
+        product_id=product_id,
+        product_name=product.name,
+        quantity=quantity,
+        lpn_container_id=container.id if container is not None else None,
+    )
