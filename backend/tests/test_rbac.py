@@ -83,6 +83,7 @@ async def test_permissions_payload_matches_role(client: AsyncClient):
         "directories_manage": False,
         "orders_manage": False,
         "shelves_manage": False,
+        "audit_log_read": False,
     }
 
 async def test_map_write_permission_only_for_admin(client: AsyncClient):
@@ -95,6 +96,7 @@ async def test_map_write_permission_only_for_admin(client: AsyncClient):
     assert manager_me["permissions"]["users_manage"] is False
     assert manager_me["permissions"]["directories_manage"] is True
     assert manager_me["permissions"]["orders_manage"] is True
+    assert manager_me["permissions"]["audit_log_read"] is False
 
     admin_token = await login(client, ADMIN)
     admin_me = (await client.get(f"{API}/auth/me", headers=auth(admin_token))).json()
@@ -102,3 +104,4 @@ async def test_map_write_permission_only_for_admin(client: AsyncClient):
     assert admin_me["permissions"]["storekeepers_manage"] is False
     assert admin_me["permissions"]["directories_manage"] is True
     assert admin_me["permissions"]["orders_manage"] is True
+    assert admin_me["permissions"]["audit_log_read"] is True

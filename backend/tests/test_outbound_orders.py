@@ -454,7 +454,9 @@ async def test_unified_orders_list_filters_by_type_and_status(client: AsyncClien
     inbound = await _create_inbound(client, token, fixture, quantity="10")
     outbound = await _create_outbound(client, token, fixture, quantity="5")
 
-    everything = await client.get(ORDERS, headers=auth(token))
+    # Спільна БД накапичує накладні від інших тестів, а список відсортований так, що на
+    # першій сторінці (20) можуть бути самі вихідні - беремо сторінку максимального розміру.
+    everything = await client.get(ORDERS, headers=auth(token), params={"page_size": 200})
     assert everything.status_code == 200, everything.text
     body = everything.json()
     types = {item["order_type"] for item in body["items"]}

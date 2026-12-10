@@ -12,6 +12,7 @@ from fastapi import (
     Path,
     Request,
 )
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import get_async_session
@@ -258,7 +259,9 @@ async def assign_manager_warehouse(
     session: AsyncSession = Depends(get_async_session),
 ) -> UserListItem:
     try:
-        old_warehouse_id = current_user["warehouse_id"]
+        old_warehouse_id = await session.scalar(
+            select(User.warehouse_id).where(User.id == user_id)
+        )
         user: User = await crud.assign_warehouse(
             session,
             user_id=user_id,
@@ -634,7 +637,7 @@ async def delete_user(
 
     try:
         deleted_email: str = user.email
-        deleted_role: Role | None = user.role
+        deleted_role: str | None = user.role.name.value if user.role else None
         await crud.delete_user(session, user_id)
         
         await audit_crud.create_audit_log(
