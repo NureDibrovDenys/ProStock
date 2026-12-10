@@ -4,7 +4,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.db import get_async_session
 from app.core.enums import RoleName, TaskStatus, TaskType
 from app.orders import crud as orders_crud
-from app.orders.models import InboundOrder
+from app.orders import outbound_crud
+from app.orders.models import InboundOrder, OutboundOrder
+from app.stock import service as stock_service
 from app.routers.map import _check_warehouse_access
 from app.tasks import crud as task_service
 from app.tasks.models import WarehouseTask
@@ -27,6 +29,11 @@ from app.utils.security import get_current_user
 inbound_order_tasks_router: APIRouter = APIRouter(
     prefix="/api/v1/inbound-orders",
     tags=["Inbound Orders", "Warehouse Tasks"],
+)
+
+outbound_order_tasks_router: APIRouter = APIRouter(
+    prefix="/api/v1/outbound-orders",
+    tags=["Outbound Orders", "Warehouse Tasks"],
 )
 
 warehouse_tasks_router: APIRouter = APIRouter(
@@ -77,12 +84,21 @@ def _resolve_task_completed_by_user_id(task: WarehouseTask) -> int | None:
     return None
 
 
+def _resolve_invoice_number(task: WarehouseTask) -> str:
+    if task.inbound_order is not None:
+        return task.inbound_order.invoice_number
+    if task.outbound_order is not None:
+        return task.outbound_order.invoice_number
+    return ""
+
+
 def _task_to_response(task: WarehouseTask) -> WarehouseTaskResponse:
     return WarehouseTaskResponse(
         task_id=task.id,
         warehouse_id=task.warehouse_id,
         inbound_order_id=task.inbound_order_id,
-        invoice_number=task.inbound_order.invoice_number,
+        outbound_order_id=task.outbound_order_id,
+        invoice_number=_resolve_invoice_number(task),
         task_type=task.task_type,
         task_status=task.task_status,
         priority=task.priority,
@@ -103,6 +119,7 @@ def _task_to_response(task: WarehouseTask) -> WarehouseTaskResponse:
             WarehouseTaskStepResponse(
                 step_id=step.id,
                 inbound_order_item_id=step.inbound_order_item_id,
+                outbound_order_item_id=step.outbound_order_item_id,
                 product_id=step.product_id,
                 product_name=step.product.name if step.product else "",
                 sku_code=step.product.sku_code if step.product else "",
@@ -139,7 +156,8 @@ def _queue_record_to_response(
         task_id=task.id,
         warehouse_id=task.warehouse_id,
         inbound_order_id=task.inbound_order_id,
-        invoice_number=task.inbound_order.invoice_number,
+        outbound_order_id=task.outbound_order_id,
+        invoice_number=_resolve_invoice_number(task),
         task_type=task.task_type,
         task_status=task.task_status,
         priority=task.priority,
@@ -258,6 +276,10 @@ async def get_tasks_queue(
         default=None, gt=0,
         description="Filter by inbound order ID",
     ),
+    outbound_order_id: int | None = Query(
+        default=None, gt=0,
+        description="Filter by outbound order ID",
+    ),
     assignee_user_id: int | None = Query(
         default=None, gt=0,
         description="Filter by assigned storekeeper user ID",
@@ -295,6 +317,7 @@ async def get_tasks_queue(
             active_only=active_only,
             task_type=task_type,
             inbound_order_id=inbound_order_id,
+            outbound_order_id=outbound_order_id,
             assignee_user_id=assignee_user_id,
             unassigned_only=unassigned_only,
             search=search,
@@ -354,11 +377,6 @@ async def get_task_details(
 
     _check_warehouse_access(current_user, task.warehouse_id)
     return _task_to_response(task)
-
-
-tasks_router: APIRouter = APIRouter()
-tasks_router.include_router(inbound_order_tasks_router)
-tasks_router.include_router(warehouse_tasks_router)
 
 
 # ── Черга та виконання завдань комірника ────────────────────────────────────
@@ -622,3 +640,101 @@ async def complete_step(
             detail=str(error),
         ) from error
     return _task_to_response(task)
+
+
+@outbound_order_tasks_router.post(
+    "/{order_id}/tasks",
+    response_model=WarehouseTaskResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Сформувати завдання відбору (picking) з вихідної накладної",
+)
+async def create_picking_task(
+    order_id: int = Path(..., gt=0, description="Outbound order ID"),
+    data: PutawayTaskCreate = Body(default_factory=PutawayTaskCreate),
+    current_user: dict = Depends(require_manager_or_admin),
+    session: AsyncSession = Depends(get_async_session),
+) -> WarehouseTaskResponse:
+    user_id: int = _extract_user_id(current_user)
+    outbound_order: OutboundOrder | None = await outbound_crud.get_outbound_order(
+        session, order_id
+    )
+    if outbound_order is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Outbound order with ID {order_id} was not found",
+        )
+    _check_warehouse_access(current_user, outbound_order.warehouse_id)
+
+    try:
+        created_task = await task_service.create_picking_task(
+            session=session,
+            outbound_order_id=order_id,
+            data=data,
+            created_by_user_id=user_id,
+        )
+    except task_service.OutboundOrderNotFoundError as e:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(e),
+        ) from e
+    except (
+        task_service.OutboundOrderInvalidStatusError,
+        task_service.EmptyOutboundOrderError,
+        task_service.TaskAlreadyExistsError,
+    ) as e:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(e),
+        ) from e
+    except task_service.InvalidAssigneeError as e:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(e),
+        ) from e
+    except stock_service.InsufficientStockError as e:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "message": "Недостатньо залишків на складі для формування завдання відбору",
+                "shortages": [s.to_dict() for s in e.shortages],
+            },
+        ) from e
+
+    return _task_to_response(created_task)
+
+
+@outbound_order_tasks_router.get(
+    "/{order_id}/task",
+    response_model=WarehouseTaskResponse,
+    summary="Завдання відбору, створене з вихідної накладної",
+)
+async def get_outbound_order_task(
+    order_id: int = Path(..., gt=0, description="Outbound order ID"),
+    current_user: dict = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+) -> WarehouseTaskResponse:
+    outbound_order: OutboundOrder | None = await outbound_crud.get_outbound_order(
+        session, order_id
+    )
+    if outbound_order is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Outbound order with ID {order_id} was not found",
+        )
+    _check_warehouse_access(current_user, outbound_order.warehouse_id)
+
+    task: WarehouseTask | None = await task_service.get_active_task_for_outbound_order(
+        session, order_id
+    )
+    if task is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Для вихідної накладної {outbound_order.invoice_number} завдання ще не створене",
+        )
+    return _task_to_response(task)
+
+
+tasks_router: APIRouter = APIRouter()
+tasks_router.include_router(inbound_order_tasks_router)
+tasks_router.include_router(outbound_order_tasks_router)
+tasks_router.include_router(warehouse_tasks_router)

@@ -32,7 +32,7 @@ from app.core.enums import (
 from app.core.db import Base
 
 from app.products.models import Product
-from app.orders.models import InboundOrder
+from app.orders.models import InboundOrder, OutboundOrder
 from app.users.models import User
 
 
@@ -55,14 +55,24 @@ class WarehouseTask(Base):
         nullable=False,
         index=True,
     )
-    inbound_order_id: Mapped[int] = mapped_column(
+    inbound_order_id: Mapped[int | None] = mapped_column(
         "inbound_order_id",
         BigInteger,
         ForeignKey(
             "inbound_order.inbound_order_id",
             ondelete="RESTRICT",
         ),
-        nullable=False,
+        nullable=True,
+        index=True,
+    )
+    outbound_order_id: Mapped[int | None] = mapped_column(
+        "outbound_order_id",
+        BigInteger,
+        ForeignKey(
+            "outbound_order.outbound_order_id",
+            ondelete="RESTRICT",
+        ),
+        nullable=True,
         index=True,
     )
     task_type: Mapped[TaskType] = mapped_column(
@@ -123,8 +133,12 @@ class WarehouseTask(Base):
         nullable=True,
     )
     
-    inbound_order: Mapped["InboundOrder"] = relationship(
+    inbound_order: Mapped["InboundOrder | None"] = relationship(
         "InboundOrder",
+        lazy="selectin"
+    )
+    outbound_order: Mapped["OutboundOrder | None"] = relationship(
+        "OutboundOrder",
         lazy="selectin"
     )
     created_by_user: Mapped["User"] = relationship(
@@ -149,6 +163,10 @@ class WarehouseTask(Base):
             "priority BETWEEN 1 AND 100",
             name="check_warehouse_task_priority_range",
         ),
+        CheckConstraint(
+            "(inbound_order_id IS NOT NULL) <> (outbound_order_id IS NOT NULL)",
+            name="check_warehouse_task_single_order",
+        ),
         # Захист від дублів на рівні БД (+ захист від race condition).
         # Дозволяє перестворити завдання лише якщо попереднє було скасовано.
         # Enum зберігається назвою члена (CANCELED), а не значенням.
@@ -157,6 +175,12 @@ class WarehouseTask(Base):
             "inbound_order_id",
             unique=True,
             postgresql_where=text("task_status != 'CANCELED'"),
+        ),
+        Index(
+            "unique_active_picking_task_per_outbound_order",
+            "outbound_order_id",
+            unique=True,
+            postgresql_where=text("task_status != 'CANCELED' AND outbound_order_id IS NOT NULL"),
         ),
     )
     
@@ -261,14 +285,24 @@ class WarehouseTaskStep(Base):
         nullable=False,
         index=True,
     )
-    inbound_order_item_id: Mapped[int] = mapped_column(
+    inbound_order_item_id: Mapped[int | None] = mapped_column(
         "inbound_order_item_id",
         BigInteger,
         ForeignKey(
             "inbound_order_item.inbound_order_item_id",
             ondelete="RESTRICT",
         ),
-        nullable=False,
+        nullable=True,
+        index=True,
+    )
+    outbound_order_item_id: Mapped[int | None] = mapped_column(
+        "outbound_order_item_id",
+        BigInteger,
+        ForeignKey(
+            "outbound_order_item.outbound_order_item_id",
+            ondelete="RESTRICT",
+        ),
+        nullable=True,
         index=True,
     )
     product_id: Mapped[int] = mapped_column(
@@ -390,6 +424,10 @@ class WarehouseTaskStep(Base):
         CheckConstraint(
             "actual_quantity >= 0",
             name="check_warehouse_task_step_actual_quantity_non_negative",
+        ),
+        CheckConstraint(
+            "(inbound_order_item_id IS NOT NULL) <> (outbound_order_item_id IS NOT NULL)",
+            name="check_warehouse_task_step_single_order_item",
         ),
     )
     

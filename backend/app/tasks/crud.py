@@ -17,15 +17,16 @@ from app.core.enums import (
     LpnStatus,
     OrderStatus,
     RoleName,
+    StockMovementType,
     UserStatus,
     TaskStatus,
     TaskStepStatus,
     TaskType,
 )
 from app.orders.crud import InboundOrderNotFoundError
-from app.orders.models import InboundOrder, InboundOrderItem
+from app.orders.models import InboundOrder, InboundOrderItem, OutboundOrder, OutboundOrderItem
 from app.stock import service as stock_service
-from app.stock.models import LpnContainer
+from app.stock.models import LpnContainer, StockItem, StockMovement
 from app.tasks import priority as priority_service
 from app.tasks.models import (
     WarehouseTask,
@@ -55,6 +56,18 @@ class InboundOrderNotConfirmedError(Exception):
 
 
 class EmptyInboundOrderError(Exception):
+    pass
+
+
+class OutboundOrderNotFoundError(Exception):
+    pass
+
+
+class OutboundOrderInvalidStatusError(Exception):
+    pass
+
+
+class EmptyOutboundOrderError(Exception):
     pass
 
 
@@ -208,10 +221,8 @@ def _ensure_actor_can_access_task(
 
 def _default_task_options() -> list[LoaderOption]:
     return [
-        joinedload(
-            WarehouseTask.inbound_order,
-            innerjoin=True,
-        ),
+        joinedload(WarehouseTask.inbound_order),
+        joinedload(WarehouseTask.outbound_order),
         selectinload(WarehouseTask.assignees),
         selectinload(WarehouseTask.steps).selectinload(WarehouseTaskStep.product),
     ]
@@ -264,6 +275,7 @@ async def get_warehouse_tasks_queue(
     active_only: bool = True,
     task_type: TaskType | None = None,
     inbound_order_id: int | None = None,
+    outbound_order_id: int | None = None,
     assignee_user_id: int | None = None,
     unassigned_only: bool = False,
     search: str | None = None,
@@ -310,6 +322,9 @@ async def get_warehouse_tasks_queue(
     if inbound_order_id is not None:
         filters.append(WarehouseTask.inbound_order_id == inbound_order_id)
 
+    if outbound_order_id is not None:
+        filters.append(WarehouseTask.outbound_order_id == outbound_order_id)
+
     # Visibility & assignee filters
     if role_name == RoleName.WORKER.value:
         if unassigned_only:
@@ -345,7 +360,10 @@ async def get_warehouse_tasks_queue(
         search_conditions = [
             InboundOrder.invoice_number.ilike(
                 f"%{escaped_search}%", escape="\\"
-            )
+            ),
+            OutboundOrder.invoice_number.ilike(
+                f"%{escaped_search}%", escape="\\"
+            ),
         ]
         if search.strip().isdigit():
             search_conditions.append(WarehouseTask.id == int(search.strip()))
@@ -357,7 +375,8 @@ async def get_warehouse_tasks_queue(
     count_stmt = (
         select(func.count(WarehouseTask.id))
         .select_from(WarehouseTask)
-        .join(InboundOrder, WarehouseTask.inbound_order_id == InboundOrder.id)
+        .outerjoin(InboundOrder, WarehouseTask.inbound_order_id == InboundOrder.id)
+        .outerjoin(OutboundOrder, WarehouseTask.outbound_order_id == OutboundOrder.id)
         .where(where_clause)
     )
     total_count: int = (await session.scalar(count_stmt)) or 0
@@ -395,17 +414,16 @@ async def get_warehouse_tasks_queue(
                 step_stats_subquery.c.total_actual_quantity, Decimal("0.00")
             ).label("total_actual_quantity"),
         )
-        .join(InboundOrder, WarehouseTask.inbound_order_id == InboundOrder.id)
+        .outerjoin(InboundOrder, WarehouseTask.inbound_order_id == InboundOrder.id)
+        .outerjoin(OutboundOrder, WarehouseTask.outbound_order_id == OutboundOrder.id)
         .outerjoin(
             step_stats_subquery,
             WarehouseTask.id == step_stats_subquery.c.task_id,
         )
         .where(where_clause)
         .options(
-            joinedload(
-                WarehouseTask.inbound_order,
-                innerjoin=True
-            ),
+            joinedload(WarehouseTask.inbound_order),
+            joinedload(WarehouseTask.outbound_order),
             selectinload(WarehouseTask.assignees),
         )
         .order_by(
@@ -948,6 +966,9 @@ async def accept_lpn(
             f"Крок {step_id} не має LPN-контейнера; відскануйте QR полиці"
         )
 
+    if task.task_type == TaskType.PICKING and step.shelf_confirmed_at is None:
+        raise StepStateError(SCAN_SHELF_FIRST)
+
     container: LpnContainer | None = await session.scalar(
         select(LpnContainer)
         .where(LpnContainer.id == step.lpn_container_id)
@@ -1006,7 +1027,7 @@ async def scan_step(
     _ensure_step_pending(step)
 
     has_lpn: bool = step.lpn_container_id is not None
-    if has_lpn and step.lpn_accepted_at is None:
+    if task.task_type == TaskType.PUTAWAY and has_lpn and step.lpn_accepted_at is None:
         raise StepStateError(SCAN_LPN_FIRST)
 
     shelf: Shelf | None = await _find_shelf_by_qr(session, task.warehouse_id, qr)
@@ -1027,6 +1048,7 @@ async def scan_step(
 
     if step.shelf_confirmed_at is None:
         step.shelf_confirmed_at = datetime.now(tz=timezone.utc)
+        _mark_task_started(task)
 
     await session.commit()
 
@@ -1059,43 +1081,91 @@ async def complete_step(
 
     _ensure_step_pending(step)
 
-    if step.lpn_container_id is not None and step.lpn_accepted_at is None:
-        raise StepStateError(SCAN_LPN_FIRST)
-
     has_no_shelf_scan: bool = step.target_shelf_id is None or step.shelf_confirmed_at is None
-    if has_no_shelf_scan:
-        raise StepStateError(SCAN_SHELF_FIRST)
+    if task.task_type == TaskType.PICKING:
+        if has_no_shelf_scan:
+            raise StepStateError(SCAN_SHELF_FIRST)
+        if step.lpn_container_id is not None and step.lpn_accepted_at is None:
+            raise StepStateError(SCAN_LPN_FIRST)
+    else:
+        if step.lpn_container_id is not None and step.lpn_accepted_at is None:
+            raise StepStateError(SCAN_LPN_FIRST)
+        if has_no_shelf_scan:
+            raise StepStateError(SCAN_SHELF_FIRST)
 
-    # Часткове розміщення поки не підтримується: кладемо рівно те, що в контейнері.
     planned: Decimal = Decimal(str(step.planned_quantity))
-    if actual_quantity is not None and Decimal(str(actual_quantity)) != planned:
-        raise StepStateError(
-            f"Фактична кількість має дорівнювати кількості в контейнері ({planned}); "
-            "про розбіжність повідомте менеджера через «Проблема з кроком»"
-        )
+    if task.task_type == TaskType.PICKING:
+        picked: Decimal = planned if actual_quantity is None else Decimal(str(actual_quantity))
+        if picked < Decimal("0") or picked > planned:
+            raise StepStateError(
+                f"Відібрана кількість має бути від 0 до {planned}"
+            )
+        if picked > Decimal("0"):
+            stock_item: StockItem | None = await session.scalar(
+                select(StockItem)
+                .where(
+                    StockItem.shelf_id == step.target_shelf_id,
+                    StockItem.product_id == step.product_id,
+                    StockItem.package_type == step.package_type,
+                )
+                .with_for_update()
+            )
+            available: Decimal = (
+                Decimal(str(stock_item.quantity)) if stock_item is not None else Decimal("0")
+            )
+            if available < picked:
+                raise StepStateError(
+                    f"Недостатньо залишку на полиці: доступно {available}, потрібно {picked}"
+                )
+            assert stock_item is not None
+            remaining = available - picked
+            if remaining <= Decimal("0"):
+                await session.delete(stock_item)
+            else:
+                stock_item.quantity = remaining
+            session.add(
+                StockMovement(
+                    product_id=step.product_id,
+                    shelf_id=step.target_shelf_id,
+                    warehouse_id=task.warehouse_id,
+                    quantity=-picked,
+                    movement_type=StockMovementType.OUTBOUND_ORDER,
+                    order_id=task.outbound_order_id,
+                    created_by_user_id=user_id,
+                )
+            )
+        step.actual_quantity = picked
+    else:
+        # Часткове розміщення поки не підтримується: кладемо рівно те, що в контейнері.
+        if actual_quantity is not None and Decimal(str(actual_quantity)) != planned:
+            raise StepStateError(
+                f"Фактична кількість має дорівнювати кількості в контейнері ({planned}); "
+                "про розбіжність повідомте менеджера через «Проблема з кроком»"
+            )
 
-    container: LpnContainer | None = None
-    if step.lpn_container_id is not None:
-        container = await session.scalar(
-            select(LpnContainer)
-            .where(LpnContainer.id == step.lpn_container_id)
-            .with_for_update()
-        )
-    if container is not None:
-        await stock_service.store_on_shelf(
-            session,
-            task.warehouse_id,
-            product_id=step.product_id,
-            package_type=step.package_type,
-            shelf_id=step.target_shelf_id,
-            quantity=planned,
-            user_id=user_id,
-            order_id=task.inbound_order_id,
-        )
-        container.status = LpnStatus.STORED
-        container.shelf_id = step.target_shelf_id
+        container: LpnContainer | None = None
+        if step.lpn_container_id is not None:
+            container = await session.scalar(
+                select(LpnContainer)
+                .where(LpnContainer.id == step.lpn_container_id)
+                .with_for_update()
+            )
+        if container is not None:
+            await stock_service.store_on_shelf(
+                session,
+                task.warehouse_id,
+                product_id=step.product_id,
+                package_type=step.package_type,
+                shelf_id=step.target_shelf_id,
+                quantity=planned,
+                user_id=user_id,
+                order_id=task.inbound_order_id,
+            )
+            container.status = LpnStatus.STORED
+            container.shelf_id = step.target_shelf_id
 
-    step.actual_quantity = planned
+        step.actual_quantity = planned
+
     step.completed_by_user_id = user_id
     step.step_status = TaskStepStatus.COMPLETED
     _mark_task_started(task)
@@ -1106,9 +1176,20 @@ async def complete_step(
     if all_completed:
         task.task_status = TaskStatus.COMPLETED
         task.completed_at = datetime.now(tz=timezone.utc)
-        order: InboundOrder | None = await session.get(InboundOrder, task.inbound_order_id)
-        if order is not None and order.order_status in TASKABLE_ORDER_STATUSES:
-            order.order_status = OrderStatus.COMPLETED
+        if task.inbound_order_id is not None:
+            order: InboundOrder | None = await session.get(InboundOrder, task.inbound_order_id)
+            if order is not None and order.order_status in TASKABLE_ORDER_STATUSES:
+                order.order_status = OrderStatus.COMPLETED
+        elif task.outbound_order_id is not None:
+            outbound_order: OutboundOrder | None = await session.get(
+                OutboundOrder, task.outbound_order_id
+            )
+            if outbound_order is not None and outbound_order.order_status in (
+                OrderStatus.DRAFT,
+                OrderStatus.IN_PROGRESS,
+                OrderStatus.READY,
+            ):
+                outbound_order.order_status = OrderStatus.COMPLETED
 
     await session.commit()
     refreshed = await get_warehouse_task(session, task.id)
@@ -1133,3 +1214,191 @@ async def get_active_task_for_order(
         .limit(1)
     )
     return await session.scalar(stmt)
+
+
+async def get_active_task_for_outbound_order(
+    session: AsyncSession,
+    outbound_order_id: int,
+) -> WarehouseTask | None:
+    """Активне (не скасоване) завдання відбору для вихідної накладної."""
+
+    stmt = (
+        select(WarehouseTask)
+        .where(
+            WarehouseTask.outbound_order_id == outbound_order_id,
+            WarehouseTask.task_status != TaskStatus.CANCELED,
+        )
+        .options(*_default_task_options())
+        .order_by(WarehouseTask.id.desc())
+        .limit(1)
+    )
+    return await session.scalar(stmt)
+
+
+async def create_picking_task(
+    session: AsyncSession,
+    outbound_order_id: int,
+    data: PutawayTaskCreate,
+    created_by_user_id: int,
+) -> WarehouseTask:
+    """Формує завдання відбору (picking) для комірника за вихідною накладною."""
+
+    order_stmt = (
+        select(OutboundOrder)
+        .where(OutboundOrder.id == outbound_order_id)
+        .options(
+            selectinload(OutboundOrder.items).selectinload(OutboundOrderItem.product),
+        )
+        .with_for_update(of=OutboundOrder)
+        .execution_options(populate_existing=True)
+    )
+    locked_order: OutboundOrder | None = await session.scalar(order_stmt)
+    if locked_order is None:
+        raise OutboundOrderNotFoundError(
+            f"Outbound order with ID {outbound_order_id} was not found"
+        )
+
+    if locked_order.order_status not in (
+        OrderStatus.DRAFT,
+        OrderStatus.IN_PROGRESS,
+        OrderStatus.READY,
+    ):
+        raise OutboundOrderInvalidStatusError(
+            f"Order {locked_order.invoice_number} has status "
+            f"'{locked_order.order_status.value}'. Picking tasks cannot be created."
+        )
+    if not locked_order.items:
+        raise EmptyOutboundOrderError(
+            f"Order {locked_order.invoice_number} contains no line items"
+        )
+
+    existing_stmt = select(WarehouseTask.id).where(
+        WarehouseTask.outbound_order_id == locked_order.id,
+        WarehouseTask.task_status != TaskStatus.CANCELED,
+    )
+    existing_task_id: int | None = await session.scalar(existing_stmt)
+    if existing_task_id is not None:
+        raise TaskAlreadyExistsError(
+            f"Active picking task for outbound order {locked_order.invoice_number} already exists",
+            existing_task_id=existing_task_id,
+        )
+
+    assignee_ids: list[int] = list(data.assignee_user_ids) if data.assignee_user_ids else []
+    if assignee_ids:
+        await _validate_assignees(
+            session,
+            assignee_user_ids=assignee_ids,
+            warehouse_id=locked_order.warehouse_id,
+        )
+
+    req_items = [
+        (item.product_id, Decimal(str(item.quantity)), item.package_type)
+        for item in locked_order.items
+    ]
+    shortages = await stock_service.check_availability(
+        session, locked_order.warehouse_id, req_items, for_update=True
+    )
+    if shortages:
+        raise stock_service.InsufficientStockError(shortages)
+
+    stock_items = await stock_service.get_stock_items(
+        session, locked_order.warehouse_id, for_update=True
+    )
+    stock_items.sort(key=lambda s: (s.product_id, s.shelf_id, s.id))
+    remaining_by_stock_id: dict[int, Decimal] = {
+        s.id: Decimal(str(s.quantity)) for s in stock_items
+    }
+    by_product: dict[int, list[StockItem]] = {}
+    for s in stock_items:
+        by_product.setdefault(s.product_id, []).append(s)
+
+    planned_steps: list[tuple[OutboundOrderItem, int, Decimal, str]] = []
+    for item in locked_order.items:
+        needed = Decimal(str(item.quantity))
+        candidates = sorted(
+            by_product.get(item.product_id, []),
+            key=lambda s: (0 if s.package_type == item.package_type else 1, s.shelf_id, s.id),
+        )
+        for stock_item in candidates:
+            if needed <= 0:
+                break
+            avail = remaining_by_stock_id.get(stock_item.id, Decimal("0"))
+            if avail <= 0:
+                continue
+            take = min(avail, needed)
+            remaining_by_stock_id[stock_item.id] = avail - take
+            needed -= take
+            planned_steps.append((item, stock_item.shelf_id, take, stock_item.package_type))
+
+        if needed > 0:  # pragma: no cover
+            raise stock_service.InsufficientStockError(
+                [
+                    stock_service.Shortage(
+                        product_id=item.product_id,
+                        product_name=item.product.name if item.product else f"Товар №{item.product_id}",
+                        sku_code=item.product.sku_code if item.product else "",
+                        requested=Decimal(str(item.quantity)),
+                        available=Decimal(str(item.quantity)) - needed,
+                    )
+                ]
+            )
+
+    initial_status = TaskStatus.ASSIGNED if assignee_ids else TaskStatus.NEW
+    task = WarehouseTask(
+        warehouse_id=locked_order.warehouse_id,
+        outbound_order_id=locked_order.id,
+        task_type=TaskType.PICKING,
+        task_status=initial_status,
+        priority=data.priority,
+        created_by_user_id=created_by_user_id,
+        notes=data.notes,
+    )
+    session.add(task)
+
+    try:
+        await session.flush()
+
+        steps = [
+            WarehouseTaskStep(
+                warehouse_task_id=task.id,
+                outbound_order_item_id=order_item.id,
+                product_id=order_item.product_id,
+                target_shelf_id=shelf_id,
+                planned_quantity=take,
+                actual_quantity=Decimal("0.00"),
+                package_type=package_type,
+                step_status=TaskStepStatus.PENDING,
+                step_order=idx,
+            )
+            for idx, (order_item, shelf_id, take, package_type) in enumerate(planned_steps)
+        ]
+        session.add_all(steps)
+        locked_order.order_status = OrderStatus.READY
+
+        if assignee_ids:
+            session.add_all(
+                [
+                    WarehouseTaskAssignee(
+                        warehouse_task_id=task.id,
+                        user_id=assignee_id,
+                        assigned_at=datetime.now(tz=timezone.utc),
+                    )
+                    for assignee_id in assignee_ids
+                ]
+            )
+
+        await session.commit()
+    except IntegrityError as e:
+        await session.rollback()
+        orig = getattr(e, "orig", None)
+        if orig and getattr(orig, "sqlstate", None) == "23505":
+            existing_id = await session.scalar(existing_stmt)
+            raise TaskAlreadyExistsError(
+                f"Active picking task for outbound order {locked_order.invoice_number} already exists",
+                existing_task_id=existing_id,
+            ) from e
+        raise
+
+    created_task = await get_warehouse_task(session, task.id)
+    assert created_task is not None
+    return created_task
