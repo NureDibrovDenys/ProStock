@@ -37,13 +37,7 @@ def upgrade() -> None:
     op.create_index('ix_audit_log_entity', 'audit_log', ['entity_type', 'entity_id'], unique=False)
     op.create_index('ix_audit_log_user_created', 'audit_log', ['user_id', sa.literal_column('created_at DESC')], unique=False)
     op.create_index(op.f('ix_audit_log_user_id'), 'audit_log', ['user_id'], unique=False)
-    op.add_column('lpn_container', sa.Column('status', sa.Enum('PLANNED', 'RECEIVED', 'STORED', 'CANCELED', name='lpn_status', native_enum=False), server_default='PLANNED', nullable=False))
-    op.create_index(op.f('ix_lpn_container_status'), 'lpn_container', ['status'], unique=False)
-    op.add_column('warehouse_task_step', sa.Column('lpn_container_id', sa.BigInteger(), nullable=True))
-    op.add_column('warehouse_task_step', sa.Column('lpn_accepted_at', sa.DateTime(timezone=True), nullable=True))
-    op.add_column('warehouse_task_step', sa.Column('shelf_confirmed_at', sa.DateTime(timezone=True), nullable=True))
-    op.create_index(op.f('ix_warehouse_task_step_lpn_container_id'), 'warehouse_task_step', ['lpn_container_id'], unique=False)
-    op.create_foreign_key(None, 'warehouse_task_step', 'lpn_container', ['lpn_container_id'], ['lpn_container_id'], ondelete='SET NULL')
+    
     # ### end Alembic commands ###
 
 
@@ -52,13 +46,8 @@ def downgrade() -> None:
     # WARNING: constraint name is None; this directive will fail as
     # rendered.  Add a name, or use a naming convention; see
     # https://alembic.sqlalchemy.org/en/latest/naming.html
-    op.drop_constraint(None, 'warehouse_task_step', type_='foreignkey')
-    op.drop_index(op.f('ix_warehouse_task_step_lpn_container_id'), table_name='warehouse_task_step')
-    op.drop_column('warehouse_task_step', 'shelf_confirmed_at')
-    op.drop_column('warehouse_task_step', 'lpn_accepted_at')
-    op.drop_column('warehouse_task_step', 'lpn_container_id')
-    op.drop_index(op.f('ix_lpn_container_status'), table_name='lpn_container')
-    op.drop_column('lpn_container', 'status')
+    
+
     op.drop_index(op.f('ix_audit_log_user_id'), table_name='audit_log')
     op.drop_index('ix_audit_log_user_created', table_name='audit_log')
     op.drop_index('ix_audit_log_entity', table_name='audit_log')

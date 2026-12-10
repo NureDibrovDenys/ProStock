@@ -731,7 +731,7 @@ async def post_outbound_order(
             session,
             action=AuditEventType.ORDER_POSTED,
             user_id=current_user["id"],
-            entity_type=AuditEntityType.INBOUND_ORDER,
+            entity_type=AuditEntityType.OUTBOUND_ORDER,
             entity_id=posted.id,
             details={
                 "invoice_number": posted.invoice_number,

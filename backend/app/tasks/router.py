@@ -654,6 +654,7 @@ async def complete_step(
             details={
                 "task_id": task.id,
                 "inbound_order_id": task.inbound_order_id,
+                "warehouse_id": task.warehouse_id,
                 "product_id": completed_step.product_id if completed_step else None,
                 "sku_code": completed_step.product.sku_code if completed_step else None,
                 "target_shelf_id": completed_step.target_shelf_id if completed_step else None,
