@@ -799,3 +799,66 @@ async def create_lpn_container(
     await session.flush()
 
     return container
+
+async def pick_from_shelf(
+    session: AsyncSession,
+    warehouse_id: int,
+    *,
+    product_id: int,
+    package_type: str,
+    shelf_id: int,
+    quantity: Decimal,
+    user_id: int | None = None,
+    order_id: int | None = None,
+) -> Decimal:
+    """Списує товар із конкретної полиці (крок відбору).
+
+    Повертає фактично списану кількість. Якщо на полиці менше, ніж треба,
+    кидає :class:`InsufficientStockError`.
+    """
+
+    requested: Decimal = Decimal(str(quantity))
+    stock_item: StockItem | None = await session.scalar(
+        select(StockItem)
+        .where(
+            StockItem.warehouse_id == warehouse_id,
+            StockItem.product_id == product_id,
+            StockItem.package_type == package_type,
+            StockItem.shelf_id == shelf_id,
+        )
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+
+    available: Decimal = (
+        Decimal(str(stock_item.quantity)) if stock_item is not None else Decimal("0")
+    )
+    if stock_item is None or available < requested:
+        raise InsufficientStockError(
+            [
+                Shortage(
+                    product_id=product_id,
+                    product_name="",
+                    sku_code="",
+                    requested=requested,
+                    available=available,
+                )
+            ]
+        )
+
+    stock_item.quantity = available - requested
+    if stock_item.quantity == 0:
+        await session.delete(stock_item)
+
+    session.add(
+        StockMovement(
+            product_id=product_id,
+            shelf_id=shelf_id,
+            warehouse_id=warehouse_id,
+            quantity=-requested,
+            movement_type=StockMovementType.OUTBOUND_ORDER,
+            order_id=order_id,
+            created_by_user_id=user_id,
+        )
+    )
+    return requested
