@@ -21,6 +21,7 @@ const TABS: Tab[] = [
   { to: '/warehouses', label: 'Склади', end: true, permission: null, adminOnly: true },
   { to: '/directories', label: 'Довідники', end: false, permission: ['directories_manage'] },
   { to: '/orders', label: 'Накладні', end: false, permission: ['orders_manage'] },
+  { to: '/logs', label: 'Журнал', end: false, permission: null },
 ];
 
 export function NavBar() {
