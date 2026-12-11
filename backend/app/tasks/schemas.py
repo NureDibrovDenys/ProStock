@@ -38,7 +38,8 @@ class WarehouseTaskAssigneeResponse(BaseModel):
 
 class WarehouseTaskStepResponse(BaseModel):
     step_id: int
-    inbound_order_item_id: int
+    inbound_order_item_id: int | None
+    outbound_order_item_id: int | None = None
     product_id: int
     product_name: str
     sku_code: str
@@ -64,7 +65,8 @@ class WarehouseTaskStepResponse(BaseModel):
 class WarehouseTaskResponse(BaseModel):
     task_id: int
     warehouse_id: int
-    inbound_order_id: int
+    inbound_order_id: int | None
+    outbound_order_id: int | None = None
     invoice_number: str
     task_type: TaskType
     task_status: TaskStatus
@@ -83,7 +85,8 @@ class WarehouseTaskResponse(BaseModel):
 class WarehouseTaskQueueItemResponse(BaseModel):
     task_id: int
     warehouse_id: int
-    inbound_order_id: int
+    inbound_order_id: int | None
+    outbound_order_id: int | None = None
     invoice_number: str
     task_type: TaskType
     task_status: TaskStatus

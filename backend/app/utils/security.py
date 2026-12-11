@@ -8,6 +8,7 @@ Security:
 from __future__ import annotations
 
 import hashlib
+import hmac
 import uuid
 from collections.abc import Callable, Coroutine
 from datetime import datetime, timedelta, timezone
@@ -103,11 +104,32 @@ def verify_password(
 def _now() -> datetime:
     return datetime.now(timezone.utc)
 
+def password_version(password_hash: str) -> str:
+    return hmac.new(
+        SECRET_KEY.get_secret_value().encode("utf-8"),
+        f"password-version:{password_hash}".encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+
+
+def matches_password_version(
+    payload: dict[str, Any],
+    password_hash: str,
+) -> bool:
+    version = payload.get("pwd_ver")
+
+    return isinstance(version, str) and hmac.compare_digest(
+        version,
+        password_version(password_hash),
+    )
+
 def create_access_token(
     subject: str,
     user_id: int,
     role_name: RoleName | str,
     expires_delta: timedelta | None = None,
+    *,
+    password_hash: str,
 ) -> tuple[str, int]:
     """
     Creates an access token.
@@ -129,6 +151,7 @@ def create_access_token(
         "jti": uuid.uuid4().hex,
         "iat": int(_now().timestamp()),
         "exp": int(expires_at.timestamp()),
+        "pwd_ver": password_version(password_hash),
     }
     return (
         jwt.encode(
@@ -141,7 +164,9 @@ def create_access_token(
 
 def create_refresh_token(
     user_id: int,
-    expires_delta: timedelta | None = None
+    expires_delta: timedelta | None = None,
+    *,
+    password_hash: str,
 ) -> tuple[str, datetime]:
     """
     Creates a refresh token.
@@ -157,6 +182,7 @@ def create_refresh_token(
         "jti": uuid.uuid4().hex,
         "iat": int(_now().timestamp()),
         "exp": int(expires_at.timestamp()),
+        "pwd_ver": password_version(password_hash),
     }
     return (
         jwt.encode(
@@ -243,6 +269,9 @@ async def get_current_user(
     user = await session.scalar(stmt)
 
     if user is None:
+        raise _credentials_error()
+
+    if not matches_password_version(payload, user.password_hash):
         raise _credentials_error()
 
     if user.status != UserStatus.ACTIVE:
