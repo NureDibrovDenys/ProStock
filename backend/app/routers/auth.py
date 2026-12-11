@@ -473,6 +473,7 @@ async def change_password(
         action=AuditEventType.PASSWORD_CHANGED,
         user_id=user.id,
         entity_type=AuditEntityType.USER,
+        entity_id=user.id,
         details={
             "email": user.email,
             "method": "self_service",

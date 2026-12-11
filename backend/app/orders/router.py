@@ -305,6 +305,7 @@ async def update_inbound_order(
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e)) from e
         return _to_response(await crud.get_inbound_order(session, canceled.id))
 
+    previous_status: OrderStatus = order.order_status
     try:
         updated_order: InboundOrder = await crud.update_inbound_order(
             session, order, data
@@ -328,7 +329,25 @@ async def update_inbound_order(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(e)
         )
-    
+
+    if (
+        previous_status != OrderStatus.CANCELED
+        and updated_order.order_status == OrderStatus.CANCELED
+    ):
+        await audit_crud.create_audit_log(
+            session,
+            action=AuditEventType.ORDER_CANCELLED,
+            user_id=current_user["id"],
+            entity_type=AuditEntityType.INBOUND_ORDER,
+            entity_id=updated_order.id,
+            details={
+                "invoice_number": updated_order.invoice_number,
+                "warehouse_id": updated_order.warehouse_id,
+            },
+            request=request,
+            commit=True,
+        )
+
     return _to_response(updated_order)
 
 @router.delete(
@@ -620,6 +639,7 @@ async def create_outbound_order(
     summary="Оновити вихідну накладну",
 )
 async def update_outbound_order(
+    request: Request,
     order_id: int,
     data: OutboundOrderUpdate,
     current_user: dict = Depends(require_manager_or_admin),
@@ -642,6 +662,7 @@ async def update_outbound_order(
             detail="At least one field must be provided for the update",
         )
 
+    previous_status: OrderStatus = order.order_status
     try:
         updated = await outbound_crud.update_outbound_order(session, order, data)
     except (
@@ -669,7 +690,26 @@ async def update_outbound_order(
             detail=str(e),
         ) from e
 
+    if (
+        previous_status != OrderStatus.CANCELED
+        and updated.order_status == OrderStatus.CANCELED
+    ):
+        await audit_crud.create_audit_log(
+            session,
+            action=AuditEventType.ORDER_CANCELLED,
+            user_id=current_user["id"],
+            entity_type=AuditEntityType.OUTBOUND_ORDER,
+            entity_id=updated.id,
+            details={
+                "invoice_number": updated.invoice_number,
+                "warehouse_id": updated.warehouse_id,
+            },
+            request=request,
+            commit=True,
+        )
+
     return _outbound_to_response(updated)
+
 
 @outbound_router.delete(
     "/{order_id}",
@@ -728,7 +768,7 @@ async def post_outbound_order(
             session,
             action=AuditEventType.ORDER_POSTED,
             user_id=current_user["id"],
-            entity_type=AuditEntityType.INBOUND_ORDER,
+            entity_type=AuditEntityType.OUTBOUND_ORDER,
             entity_id=posted.id,
             details={
                 "invoice_number": posted.invoice_number,
