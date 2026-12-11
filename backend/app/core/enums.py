@@ -117,5 +117,35 @@ class LpnStatus(str, Enum):
     CANCELED = "canceled"  # накладну скасовано, резерв звільнено
 
 
+class AuditEventType(str, Enum):
+    LOGIN_SUCCESS = "login_success"
+    LOGIN_FAILED = "login_failed"
+    ACCOUNT_BLOCKED = "account_blocked"
+    PASSWORD_CHANGED = "password_changed"
+    
+    USER_CREATED = "user_created"
+    USER_UPDATED = "user_updated"
+    USER_DELETED = "user_deleted"
+    
+    PRODUCT_CREATED = "product_created"
+    PRODUCT_UPDATED = "product_updated"
+    PRODUCT_DELETED = "product_deleted"
+    PRODUCTS_IMPORTED = "products_imported"
+    
+    ORDER_POSTED = "order_posted"
+    ORDER_CANCELLED = "order_cancelled"
+    
+    TASK_STEP_COMPLETED = "task_step_completed"
+
+
+class AuditEntityType(str, Enum):
+    USER = "user"
+    PRODUCT = "product"
+    INBOUND_ORDER = "inbound_order"
+    OUTBOUND_ORDER = "outbound_order"
+    WAREHOUSE_TASK = "warehouse_task"
+    WAREHOUSE_TASK_STEP = "warehouse_task_step"
+
+
 #: LPN у цих статусах ще не на полиці, але місце під них уже зайняте.
 LPN_RESERVING_STATUSES: tuple[LpnStatus, ...] = (LpnStatus.PLANNED, LpnStatus.RECEIVED)

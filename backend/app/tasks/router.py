@@ -1,13 +1,30 @@
-from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query, status
+from fastapi import (
+    APIRouter,
+    Body,
+    Depends,
+    HTTPException,
+    Path,
+    Query,
+    status,
+    Request,
+)
+
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import select
 
 from app.core.db import get_async_session
-from app.core.enums import RoleName, TaskStatus, TaskType
+from app.core.enums import (
+    RoleName,
+    TaskStatus,
+    TaskType,
+    AuditEventType,
+    AuditEntityType,
+)
 from app.orders import crud as orders_crud
 from app.orders.models import InboundOrder
 from app.routers.map import _check_warehouse_access
 from app.tasks import crud as task_service
-from app.tasks.models import WarehouseTask
+from app.tasks.models import WarehouseTask, WarehouseTaskStep
 from app.tasks.schemas import (
     LpnScanResponse,
     PutawayTaskCreate,
@@ -21,8 +38,15 @@ from app.tasks.schemas import (
     WarehouseTaskResponse,
     WarehouseTaskStepResponse,
 )
+
+from app.products.models import Product
+from app.stock.models import LpnContainer
+
 from app.utils.role_checker import RoleChecker
 from app.utils.security import get_current_user
+
+
+from app.logs import crud as audit_crud
 
 inbound_order_tasks_router: APIRouter = APIRouter(
     prefix="/api/v1/inbound-orders",
@@ -684,6 +708,7 @@ async def scan_step(
     ),
 )
 async def complete_step(
+    request: Request,
     task_id: int = Path(..., gt=0),
     step_id: int = Path(..., gt=0),
     data: StepCompleteRequest = Body(default_factory=StepCompleteRequest),
@@ -709,6 +734,35 @@ async def complete_step(
                 step_id,
                 _extract_user_id(current_user),
                 data.actual_quantity,
+            )
+            completed_step:  WarehouseTaskStep | None = next(
+                (s for s in task.steps if s.id == step_id),
+                None
+            )
+            
+            lpn_value: str | None = None
+            if completed_step and completed_step.lpn_container:
+                lpn_value = getattr(completed_step.lpn_container, "qr", None)
+            
+            await audit_crud.create_audit_log(
+                session,
+                action=AuditEventType.TASK_STEP_COMPLETED,
+                user_id=_extract_user_id(current_user),
+                entity_type=AuditEntityType.WAREHOUSE_TASK_STEP,
+                entity_id=step_id,
+                details={
+                    "task_id": task.id,
+                    "inbound_order_id": task.inbound_order_id,
+                    "product_id": completed_step.product_id if completed_step else None,
+                    "sku_code": completed_step.product.sku_code if completed_step else None,
+                    "target_shelf_id": completed_step.target_shelf_id if completed_step else None,
+                    "lpn_container_id": completed_step.lpn_container_id if completed_step else None,
+                    "lpn_qr": lpn_value,
+                    "quantity": str(completed_step.actual_quantity) if completed_step else None,
+                    "task_status": task.task_status.value,
+                },
+                request=request,
+                commit=True,
             )
     except task_service.StepNotFoundError as error:
         raise HTTPException(

@@ -10,7 +10,7 @@ from sqlalchemy.orm import selectinload
 
 from app.core.config import settings
 from app.core.db import get_async_session
-from app.core.enums import UserStatus
+from app.core.enums import AuditEventType, AuditEntityType, UserStatus
 from app.core.rbac import permissions_for
 from app.schemas import (
     AuthResponseSchema,
@@ -18,7 +18,7 @@ from app.schemas import (
     UserLoginSchema,
 )
 from app.users.models import RefreshToken, User
-from app.utils.rate_limit import login_rate_limiter
+from app.utils.rate_limit import LoginRateLimiter, login_rate_limiter
 from app.utils.security import (
     REFRESH_TOKEN_TYPE,
     create_access_token,
@@ -33,10 +33,18 @@ from app.utils.security import (
 from app.core.password_policy import validate_password_strength
 from app.users.schemas import ChangePasswordPayload
 
-#роутер для аутентифікації
+from app.logs import crud as audit_crud
+
+# роутер для аутентифікації
 router = APIRouter(prefix="/api/v1/auth", tags=["Authentication"])
 
 REFRESH_COOKIE_PATH = "/api/v1/auth"
+
+ACCOUNT_LOCKOUT_ATTEMPTS: int = 5
+account_lockout_limiter: LoginRateLimiter = LoginRateLimiter(
+    max_attempts=ACCOUNT_LOCKOUT_ATTEMPTS,
+    window_seconds=settings.LOGIN_WINDOW_SECONDS,
+)
 
 
 # ── Допоміжні функції ──────────────────────────────────────────────────────
@@ -179,6 +187,46 @@ async def login(
         user_credentials.password, user.password_hash if user else None
     ):
         await login_rate_limiter.register_failure(limiter_key)
+        
+        blocked_now: bool = False
+        if user is not None and user.status == UserStatus.ACTIVE:
+            account_key: str = f"lockout:user:{user.id}"
+            await account_lockout_limiter.register_failure(account_key)
+            if await account_lockout_limiter.check(account_key) > 0:
+                user.status = UserStatus.BLOCKED
+                blocked_now = True
+        
+        await audit_crud.create_audit_log(
+            session,
+            action=AuditEventType.LOGIN_FAILED,
+            user_id=user.id if user else None,
+            entity_type=AuditEntityType.USER if user else None,
+            entity_id=user.id if user else None,
+            details={
+                "email": user_credentials.email,
+                "reason": "user_not_found" if user is None else "invalid_credentials",
+            },
+            request=request,
+            commit=not blocked_now,
+        )
+        
+        if blocked_now and user is not None:
+            await audit_crud.create_audit_log(
+                session,
+                action=AuditEventType.ACCOUNT_BLOCKED,
+                user_id=user.id,
+                entity_type=AuditEntityType.USER,
+                entity_id=user.id,
+                details={
+                    "email": user.email,
+                    "reason": "max_failed_login_attempts_exceeded",
+                    "max_attempts": ACCOUNT_LOCKOUT_ATTEMPTS,
+                },
+                request=request,
+                commit=True,
+                
+            )
+        
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Невірний email або пароль",
@@ -186,12 +234,40 @@ async def login(
         )
 
     if user.status != UserStatus.ACTIVE:
+        await audit_crud.create_audit_log(
+            session,
+            action=AuditEventType.LOGIN_FAILED,
+            user_id=user.id,
+            entity_type=AuditEntityType.USER,
+            entity_id=user.id,
+            details={
+                "email": user.email,
+                "reason": f"status_{user.status.value}",
+            },
+            request=request,
+            commit=True,
+        )
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Обліковий запис заблоковано або деактивовано",
         )
 
     await login_rate_limiter.reset(limiter_key)
+    await account_lockout_limiter.reset(f"lockout:user:{user.id}")
+    
+    await audit_crud.create_audit_log(
+        session,
+        action=AuditEventType.LOGIN_SUCCESS,
+        user_id=user.id,
+        entity_type=AuditEntityType.USER,
+        entity_id=user.id,
+        details={
+            "email": user.email,
+            "role": user.role.name.value if user.role else None,
+        },
+        request=request,
+        commit=False,
+    )
     access_token, expires_in = await _issue_session(session, user, response, request)
 
     return {
@@ -200,7 +276,6 @@ async def login(
         "expires_in": expires_in,
         "user": _profile(user),
     }
-
 
 
 @router.post("/refresh", response_model=AuthResponseSchema)
@@ -278,9 +353,6 @@ async def refresh_access_token(
         "expires_in": expires_in,
         "user": _profile(user),
     }
-
-
-
 
 
 @router.post("/logout", status_code=status.HTTP_200_OK)
@@ -396,6 +468,19 @@ async def change_password(
         .values(revoked_at=_now())
     )
 
+    await audit_crud.create_audit_log(
+        session,
+        action=AuditEventType.PASSWORD_CHANGED,
+        user_id=user.id,
+        entity_type=AuditEntityType.USER,
+        entity_id=user.id,
+        details={
+            "email": user.email,
+            "method": "self_service",
+        },
+        request=request,
+        commit=False,
+    )
     access_token, expires_in = await _issue_session(
         session, user, response, request
     )
