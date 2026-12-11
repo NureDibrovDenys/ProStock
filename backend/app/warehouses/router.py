@@ -12,7 +12,7 @@ from app.routers.map import _check_warehouse_access
 from app.utils.security import get_current_user
 from app.warehouses import crud
 from app.warehouses.models import shelf_code_order
-from app.warehouses.services import fill_service
+from app.warehouses.services import fill_service, shelf_contents_service
 from app.warehouses.schemas import (
     RackDetailsResponse,
     RackSummaryResponse,
@@ -23,6 +23,7 @@ from app.warehouses.schemas import (
     WarehouseCreate,
     WarehouseResponse,
     WarehouseUpdate,
+    ShelfContentsResponse,
 )
 
 router = APIRouter(prefix="/api/v1/warehouses", tags=["Warehouses"])
@@ -373,6 +374,57 @@ async def get_shelf(
 
     shelf_fills = await fill_service.get_shelf_fills(session, warehouse_id)
     return _shelf_to_response(shelf, shelf_fills.get(shelf.id))
+
+
+@router.get(
+    "/{warehouse_id}/racks/{rack_code}/shelves/{shelf_id}/contents",
+    response_model=ShelfContentsResponse,
+    summary="Отримати вміст полиці",
+    description=(
+        "Повертає фактичні залишки товарів та пов'язані "
+        "з полицею LPN-контейнери зі статусами."
+    ),
+)
+async def get_shelf_contents(
+    warehouse_id: int,
+    rack_code: str,
+    shelf_id: int,
+    current_user: dict = Depends(require_authenticated),
+    session: AsyncSession = Depends(get_async_session),
+) -> ShelfContentsResponse:
+    check_shelf_warehouse_access(current_user, warehouse_id)
+
+    warehouse = await crud.get_warehouse(session, warehouse_id)
+
+    if warehouse is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Склад не знайдено",
+        )
+
+    rack = await crud.get_rack_by_code(
+        session, warehouse_id, rack_code
+    )
+
+    if rack is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Стелаж не знайдено",
+        )
+
+    shelf = await crud.get_shelf(session, shelf_id)
+
+    if shelf is None or shelf.rack_id != rack.id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Полицю не знайдено",
+        )
+
+    return await shelf_contents_service.get_shelf_contents(
+        session,
+        warehouse_id,
+        shelf,
+    )
 
 @router.post(
     "/{warehouse_id}/racks/{rack_code}/shelves",

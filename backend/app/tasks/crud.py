@@ -23,8 +23,16 @@ from app.core.enums import (
     TaskType,
 )
 from app.orders.crud import InboundOrderNotFoundError
-from app.orders.models import InboundOrder, InboundOrderItem
+from app.orders.models import (
+    InboundOrder,
+    InboundOrderItem,
+    OutboundOrder,
+    OutboundOrderItem,
+)
+from app.orders.outbound_crud import OutboundOrderNotFoundError
 from app.stock import service as stock_service
+from app.stock.models import StockItem
+from app.stock.service import InsufficientStockError, Shortage
 from app.stock.models import LpnContainer
 from app.tasks import priority as priority_service
 from app.tasks.models import (
@@ -51,6 +59,14 @@ ALLOWED_TASK_ROLES: frozenset[str] = GLOBAL_ROLES | WAREHOUSE_SCOPED_ROLES
 
 
 class InboundOrderNotConfirmedError(Exception):
+    pass
+
+
+class OutboundOrderNotPickableError(Exception):
+    pass
+
+
+class EmptyOutboundOrderError(Exception):
     pass
 
 
@@ -208,10 +224,8 @@ def _ensure_actor_can_access_task(
 
 def _default_task_options() -> list[LoaderOption]:
     return [
-        joinedload(
-            WarehouseTask.inbound_order,
-            innerjoin=True,
-        ),
+        # outer join: завдання на відбір не має прихідної накладної
+        joinedload(WarehouseTask.inbound_order),
         selectinload(WarehouseTask.assignees),
         selectinload(WarehouseTask.steps).selectinload(WarehouseTaskStep.product),
     ]
@@ -1075,12 +1089,23 @@ async def complete_step(
         )
 
     container: LpnContainer | None = None
+
     if step.lpn_container_id is not None:
         container = await session.scalar(
             select(LpnContainer)
             .where(LpnContainer.id == step.lpn_container_id)
             .with_for_update()
+            .execution_options(populate_existing=True)
         )
+
+        if container is None:
+            raise StepStateError("LPN-контейнер не знайдено")
+
+        if container.status != LpnStatus.RECEIVED:
+            raise StepStateError(
+                "LPN-контейнер не перебуває у статусі RECEIVED"
+            )
+
     if container is not None:
         await stock_service.store_on_shelf(
             session,
@@ -1089,9 +1114,11 @@ async def complete_step(
             package_type=step.package_type,
             shelf_id=step.target_shelf_id,
             quantity=planned,
+            lpn_container_id=container.id,
             user_id=user_id,
             order_id=task.inbound_order_id,
         )
+
         container.status = LpnStatus.STORED
         container.shelf_id = step.target_shelf_id
 
@@ -1126,6 +1153,473 @@ async def get_active_task_for_order(
         select(WarehouseTask)
         .where(
             WarehouseTask.inbound_order_id == inbound_order_id,
+            WarehouseTask.task_status != TaskStatus.CANCELED,
+        )
+        .options(*_default_task_options())
+        .order_by(WarehouseTask.id.desc())
+        .limit(1)
+    )
+    return await session.scalar(stmt)
+
+
+# ── Відбір за вихідною накладною ───────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class PickPlanStep:
+    """Крок відбору: що, звідки і скільки взяти."""
+
+    outbound_order_item_id: int
+    product_id: int
+    shelf_id: int
+    lpn_container_id: int | None
+    planned_quantity: Decimal
+
+
+@dataclass(frozen=True)
+class PickTaskPlan:
+    steps: list[PickPlanStep]
+
+
+async def _lock_and_load_outbound_order(
+    session: AsyncSession,
+    outbound_order_id: int,
+) -> OutboundOrder:
+    order: OutboundOrder | None = await session.scalar(
+        select(OutboundOrder)
+        .where(OutboundOrder.id == outbound_order_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if order is None:
+        raise OutboundOrderNotFoundError(
+            f"Outbound order with ID {outbound_order_id} was not found"
+        )
+    return order
+
+
+def _ensure_outbound_pickable(order: OutboundOrder) -> None:
+    if order.order_status not in (OrderStatus.DRAFT, OrderStatus.IN_PROGRESS):
+        raise OutboundOrderNotPickableError(
+            "Відбір неможливий для цієї накладної "
+            f"(поточний статус: {order.order_status.value})"
+        )
+
+
+async def _ensure_no_active_pick_task(
+    session: AsyncSession,
+    outbound_order_id: int,
+) -> None:
+    stmt = (
+        select(WarehouseTask)
+        .where(
+            WarehouseTask.outbound_order_id == outbound_order_id,
+            WarehouseTask.task_status != TaskStatus.CANCELED,
+        )
+        .with_for_update()
+    )
+    if await session.scalar(stmt) is not None:
+        raise TaskAlreadyExistsError(
+            "Для цієї вихідної накладної вже є активне завдання на відбір"
+        )
+
+
+async def _allocate_pick_steps(
+    session: AsyncSession,
+    order: OutboundOrder,
+) -> list[PickPlanStep]:
+    """Розкладає позиції накладної по LPN-контейнерах за FIFO.
+
+    Спершу беруться найстаріші LPN із залишком на полиці; якщо LPN-обліку
+    для товару не вистачає - докладає залишок полиці без прив'язки до
+    контейнера. Кількість на полиці спільна для LPN і агрегованого
+    залишку, тому вона зменшується в міру розподілу.
+    """
+
+    items = list(
+        (
+            await session.scalars(
+                select(OutboundOrderItem)
+                .where(OutboundOrderItem.outbound_order_id == order.id)
+                .order_by(OutboundOrderItem.id)
+            )
+        ).all()
+    )
+    if not items:
+        raise EmptyOutboundOrderError("Вихідна накладна не містить позицій")
+
+    stock_rows = list(
+        (
+            await session.scalars(
+                select(StockItem)
+                .where(StockItem.warehouse_id == order.warehouse_id)
+                .order_by(StockItem.created_at, StockItem.id)
+            )
+        ).all()
+    )
+    available: dict[tuple[int, int, str], Decimal] = {
+        (row.product_id, row.shelf_id, row.package_type): Decimal(str(row.quantity))
+        for row in stock_rows
+    }
+
+    product_ids: set[int] = {item.product_id for item in items}
+    containers = [
+        container
+        for container in (
+            await session.scalars(
+                select(LpnContainer)
+                .where(
+                    LpnContainer.warehouse_id == order.warehouse_id,
+                    LpnContainer.status == LpnStatus.STORED,
+                    LpnContainer.shelf_id.is_not(None),
+                    LpnContainer.quantity > 0,
+                    LpnContainer.inbound_order_item_id.is_not(None),
+                )
+                .order_by(LpnContainer.created_at, LpnContainer.id)
+            )
+        ).all()
+    ]
+    containers_by_product: dict[int, list[LpnContainer]] = {}
+    for container in containers:
+        linked_item = await session.get(
+            InboundOrderItem, container.inbound_order_item_id
+        )
+        if linked_item is None or linked_item.product_id not in product_ids:
+            continue
+        containers_by_product.setdefault(linked_item.product_id, []).append(container)
+
+    steps: list[PickPlanStep] = []
+    for item in items:
+        remaining: Decimal = Decimal(str(item.quantity))
+        product_id: int = item.product_id
+        package_type: str = item.package_type
+
+        for container in containers_by_product.get(product_id, []):
+            if remaining <= 0:
+                break
+            key = (product_id, int(container.shelf_id), package_type)
+            left_on_shelf: Decimal = available.get(key, Decimal("0"))
+            take: Decimal = min(
+                remaining, Decimal(str(container.quantity)), left_on_shelf
+            )
+            if take <= 0:
+                continue
+            steps.append(
+                PickPlanStep(
+                    outbound_order_item_id=item.id,
+                    product_id=product_id,
+                    shelf_id=int(container.shelf_id),
+                    lpn_container_id=container.id,
+                    planned_quantity=take,
+                )
+            )
+            available[key] = left_on_shelf - take
+            remaining -= take
+
+        if remaining > 0:
+            for row in stock_rows:
+                if remaining <= 0:
+                    break
+                if row.product_id != product_id or row.package_type != package_type:
+                    continue
+                key = (product_id, row.shelf_id, package_type)
+                left: Decimal = available.get(key, Decimal("0"))
+                if left <= 0:
+                    continue
+                take = min(remaining, left)
+                steps.append(
+                    PickPlanStep(
+                        outbound_order_item_id=item.id,
+                        product_id=product_id,
+                        shelf_id=row.shelf_id,
+                        lpn_container_id=None,
+                        planned_quantity=take,
+                    )
+                )
+                available[key] = left - take
+                remaining -= take
+
+        if remaining > 0:
+            raise InsufficientStockError(
+                [
+                    Shortage(
+                        product_id=product_id,
+                        product_name="",
+                        sku_code="",
+                        requested=Decimal(str(item.quantity)),
+                        available=Decimal(str(item.quantity)) - remaining,
+                    )
+                ]
+            )
+
+    candidates = [
+        StepCandidate(
+            inbound_order_item_id=step.outbound_order_item_id,
+            product_id=step.product_id,
+            target_shelf_id=step.shelf_id,
+            planned_quantity=step.planned_quantity,
+            lpn_container_id=step.lpn_container_id,
+        )
+        for step in steps
+    ]
+    ordered = await priority_service.order_steps(
+        session, order.warehouse_id, candidates
+    )
+    by_key: dict[tuple[int, int, int | None], PickPlanStep] = {
+        (step.outbound_order_item_id, step.shelf_id, step.lpn_container_id): step
+        for step in steps
+    }
+    return [
+        by_key[
+            (
+                candidate.inbound_order_item_id,
+                candidate.target_shelf_id,
+                candidate.lpn_container_id,
+            )
+        ]
+        for candidate in ordered
+    ]
+
+
+async def create_pick_task_from_outbound_order(
+    session: AsyncSession,
+    outbound_order_id: int,
+    data: PutawayTaskCreate,
+    created_by_user_id: int,
+) -> WarehouseTask:
+    """Створює завдання на відбір для вихідної накладної."""
+
+    order: OutboundOrder = await _lock_and_load_outbound_order(
+        session, outbound_order_id
+    )
+    _ensure_outbound_pickable(order)
+    await _ensure_no_active_pick_task(session, outbound_order_id)
+
+    assignee_ids: list[int] = (
+        list(data.assignee_user_ids) if data.assignee_user_ids else []
+    )
+    if assignee_ids:
+        await _validate_assignees(
+            session,
+            assignee_user_ids=assignee_ids,
+            warehouse_id=order.warehouse_id,
+        )
+
+    plan: list[PickPlanStep] = await _allocate_pick_steps(session, order)
+
+    task = WarehouseTask(
+        task_type=TaskType.PICKING,
+        outbound_order_id=order.id,
+        warehouse_id=order.warehouse_id,
+        priority=data.priority,
+        notes=data.notes,
+        created_by_user_id=created_by_user_id,
+    )
+    session.add(task)
+    await session.flush()
+
+    for index, step in enumerate(plan, start=1):
+        session.add(
+            WarehouseTaskStep(
+                warehouse_task_id=task.id,
+                outbound_order_item_id=step.outbound_order_item_id,
+                product_id=step.product_id,
+                package_type="box",
+                target_shelf_id=step.shelf_id,
+                lpn_container_id=step.lpn_container_id,
+                planned_quantity=step.planned_quantity,
+                actual_quantity=Decimal("0.00"),
+                step_order=index,
+            )
+        )
+
+    has_assignees: bool = len(assignee_ids) > 0
+    if has_assignees:
+        for user_id in assignee_ids:
+            session.add(
+                WarehouseTaskAssignee(task_id=task.id, user_id=user_id)
+            )
+        task.task_status = TaskStatus.ASSIGNED
+
+    order.order_status = OrderStatus.IN_PROGRESS
+    logger.info(
+        "Створено завдання на відбір %s для вихідної накладної %s: %s крок(ів)",
+        task.id,
+        order.id,
+        len(plan),
+    )
+
+    try:
+        await session.commit()
+    except IntegrityError as error:
+        await session.rollback()
+        raise TaskAlreadyExistsError(
+            "Для цієї вихідної накладної вже є активне завдання на відбір"
+        ) from error
+
+    refreshed = await get_warehouse_task(session, task.id)
+    assert refreshed is not None
+    return refreshed
+
+
+async def scan_pick_step(
+    session: AsyncSession,
+    task: WarehouseTask,
+    step_id: int,
+    qr: str,
+) -> tuple[WarehouseTaskStep, Shelf, str, int | None]:
+    """Сканування кроку відбору: спершу полиця, потім LPN."""
+
+    step: WarehouseTaskStep | None = next(
+        (item for item in task.steps if item.id == step_id), None
+    )
+    if step is None:
+        raise StepNotFoundError(f"Step with ID {step_id} was not found")
+
+    target_shelf: Shelf | None = None
+    rack_code: str = ""
+    if step.target_shelf_id is not None:
+        target_shelf = await session.get(Shelf, step.target_shelf_id)
+        if target_shelf is not None and target_shelf.rack_id is not None:
+            rack = await session.get(Rack, target_shelf.rack_id)
+            rack_code = rack.code if rack is not None else ""
+
+    scanned_shelf: Shelf | None = await _find_shelf_by_qr(
+        session, task.warehouse_id, qr
+    )
+
+    if scanned_shelf is not None:
+        if step.shelf_confirmed_at is not None:
+            raise StepStateError("Полицю цього кроку вже підтверджено")
+        if target_shelf is None or scanned_shelf.id != target_shelf.id:
+            raise QrMismatchError(
+                "Відскановано не ту полицю: очікується "
+                f"{target_shelf.code if target_shelf else 'інша полиця'}"
+            )
+        step.shelf_confirmed_at = datetime.now(tz=timezone.utc)
+        _mark_task_started(task)
+        await session.commit()
+        return (
+            step,
+            scanned_shelf,
+            rack_code,
+            await _next_pending_step(task, step),
+        )
+
+    container: LpnContainer | None = await session.scalar(
+        select(LpnContainer).where(
+            LpnContainer.warehouse_id == task.warehouse_id,
+            LpnContainer.qr == qr,
+        )
+    )
+    if container is None:
+        raise ShelfQrNotFoundError(f"QR {qr!r} не знайдено на цьому складі")
+
+    if step.shelf_confirmed_at is None:
+        raise StepStateError("Спершу відскануйте полицю, потім LPN")
+
+    if step.lpn_container_id is not None and container.id != step.lpn_container_id:
+        raise QrMismatchError(
+            "Відскановано не той LPN-контейнер для цього кроку"
+        )
+    if step.lpn_accepted_at is not None:
+        raise StepStateError("LPN цього кроку вже підтверджено")
+
+    step.lpn_accepted_at = datetime.now(tz=timezone.utc)
+    if target_shelf is not None:
+        container.shelf_id = container.shelf_id or target_shelf.id
+    await session.commit()
+    return (
+        step,
+        target_shelf,
+        rack_code,
+        await _next_pending_step(task, step),
+    )
+
+
+async def complete_pick_step(
+    session: AsyncSession,
+    task: WarehouseTask,
+    step_id: int,
+    user_id: int,
+) -> WarehouseTask:
+    """Списує залишок за кроком відбору і завершує накладну на останньому."""
+
+    step: WarehouseTaskStep | None = next(
+        (item for item in task.steps if item.id == step_id), None
+    )
+    if step is None:
+        raise StepNotFoundError(f"Step with ID {step_id} was not found")
+    if step.step_status == TaskStepStatus.COMPLETED:
+        raise StepStateError("Цей крок уже підтверджено")
+    if step.shelf_confirmed_at is None:
+        raise StepStateError("Спершу відскануйте полицю цього кроку")
+    if step.lpn_container_id is not None and step.lpn_accepted_at is None:
+        raise StepStateError("Спершу відскануйте LPN цього кроку")
+
+    quantity: Decimal = Decimal(str(step.planned_quantity))
+    await stock_service.pick_from_shelf(
+        session,
+        task.warehouse_id,
+        product_id=step.product_id,
+        package_type="box",
+        shelf_id=step.target_shelf_id,
+        quantity=quantity,
+        user_id=user_id,
+        order_id=task.outbound_order_id,
+    )
+
+    if step.lpn_container_id is not None:
+        container: LpnContainer | None = await session.get(
+            LpnContainer, step.lpn_container_id
+        )
+        if container is not None:
+            left: Decimal = max(
+                Decimal("0"), Decimal(str(container.quantity)) - quantity
+            )
+            container.quantity = left
+
+    step.actual_quantity = quantity
+    step.step_status = TaskStepStatus.COMPLETED
+    step.completed_at = datetime.now(tz=timezone.utc)
+    _mark_task_started(task)
+
+    pending: WarehouseTaskStep | None = await _next_pending_step(task, step)
+    if pending is None:
+        task.task_status = TaskStatus.COMPLETED
+        task.completed_at = datetime.now(tz=timezone.utc)
+        await _complete_outbound_order(session, task)
+
+    await session.commit()
+    refreshed = await get_warehouse_task(session, task.id)
+    assert refreshed is not None
+    return refreshed
+
+
+async def _complete_outbound_order(
+    session: AsyncSession,
+    task: WarehouseTask,
+) -> None:
+    if task.outbound_order_id is None:
+        return
+    order: OutboundOrder | None = await session.get(
+        OutboundOrder, task.outbound_order_id
+    )
+    if order is None:
+        return
+    order.order_status = OrderStatus.COMPLETED
+
+
+async def get_active_task_for_outbound_order(
+    session: AsyncSession,
+    outbound_order_id: int,
+) -> WarehouseTask | None:
+    """Активне (не скасоване) завдання для вихідної накладної."""
+
+    stmt = (
+        select(WarehouseTask)
+        .where(
+            WarehouseTask.outbound_order_id == outbound_order_id,
             WarehouseTask.task_status != TaskStatus.CANCELED,
         )
         .options(*_default_task_options())

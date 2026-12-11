@@ -53,6 +53,11 @@ inbound_order_tasks_router: APIRouter = APIRouter(
     tags=["Inbound Orders", "Warehouse Tasks"],
 )
 
+outbound_order_tasks_router: APIRouter = APIRouter(
+    prefix="/api/v1/outbound-orders",
+    tags=["Outbound Orders", "Warehouse Tasks"],
+)
+
 warehouse_tasks_router: APIRouter = APIRouter(
     prefix="/api/v1/tasks",
     tags=["Warehouse Tasks"],
@@ -101,12 +106,23 @@ def _resolve_task_completed_by_user_id(task: WarehouseTask) -> int | None:
     return None
 
 
+def _task_invoice_number(task: WarehouseTask) -> str:
+    """Номер накладної завдання: прихідної або вихідної."""
+
+    if task.inbound_order is not None:
+        return task.inbound_order.invoice_number
+    if task.outbound_order is not None:
+        return task.outbound_order.invoice_number
+    return ""
+
+
 def _task_to_response(task: WarehouseTask) -> WarehouseTaskResponse:
     return WarehouseTaskResponse(
         task_id=task.id,
         warehouse_id=task.warehouse_id,
         inbound_order_id=task.inbound_order_id,
-        invoice_number=task.inbound_order.invoice_number,
+        outbound_order_id=task.outbound_order_id,
+        invoice_number=_task_invoice_number(task),
         task_type=task.task_type,
         task_status=task.task_status,
         priority=task.priority,
@@ -127,6 +143,7 @@ def _task_to_response(task: WarehouseTask) -> WarehouseTaskResponse:
             WarehouseTaskStepResponse(
                 step_id=step.id,
                 inbound_order_item_id=step.inbound_order_item_id,
+                outbound_order_item_id=step.outbound_order_item_id,
                 product_id=step.product_id,
                 product_name=step.product.name if step.product else "",
                 sku_code=step.product.sku_code if step.product else "",
@@ -163,7 +180,8 @@ def _queue_record_to_response(
         task_id=task.id,
         warehouse_id=task.warehouse_id,
         inbound_order_id=task.inbound_order_id,
-        invoice_number=task.inbound_order.invoice_number,
+        outbound_order_id=task.outbound_order_id,
+        invoice_number=_task_invoice_number(task),
         task_type=task.task_type,
         task_status=task.task_status,
         priority=task.priority,
@@ -248,6 +266,73 @@ async def create_task_from_inbound_order(
         ) from e
 
     return _task_to_response(created_task)
+
+
+@outbound_order_tasks_router.post(
+    "/{order_id}/tasks",
+    response_model=WarehouseTaskResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Створити завдання на відбір із вихідної накладної",
+    description=(
+        "Формує кроки відбору «полиця + LPN + кількість» за FIFO-залишками "
+        "у порядку обходу складу. Накладна переходить у статус ready."
+    ),
+)
+async def create_pick_task_from_outbound_order(
+    order_id: int = Path(..., gt=0),
+    data: PutawayTaskCreate = Body(default_factory=PutawayTaskCreate),
+    current_user: dict = Depends(require_manager_or_admin),
+    session: AsyncSession = Depends(get_async_session),
+) -> WarehouseTaskResponse:
+    try:
+        created_task: WarehouseTask = (
+            await task_service.create_pick_task_from_outbound_order(
+                session,
+                order_id,
+                data,
+                _extract_user_id(current_user),
+            )
+        )
+    except task_service.OutboundOrderNotFoundError as error:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(error),
+        ) from error
+    except (
+        task_service.OutboundOrderNotPickableError,
+        task_service.EmptyOutboundOrderError,
+        task_service.TaskAlreadyExistsError,
+        task_service.InvalidAssigneeError,
+        task_service.InsufficientStockError,
+    ) as error:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(error),
+        ) from error
+
+    return _task_to_response(created_task)
+
+
+@outbound_order_tasks_router.get(
+    "/{order_id}/task",
+    response_model=WarehouseTaskResponse,
+    summary="Активне завдання на відбір для вихідної накладної",
+)
+async def get_outbound_order_task(
+    order_id: int = Path(..., gt=0),
+    current_user: dict = Depends(get_current_user),
+    session: AsyncSession = Depends(get_async_session),
+) -> WarehouseTaskResponse:
+    task: WarehouseTask | None = (
+        await task_service.get_active_task_for_outbound_order(session, order_id)
+    )
+    if task is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Для цієї вихідної накладної немає активного завдання",
+        )
+    _check_warehouse_access(current_user, task.warehouse_id)
+    return _task_to_response(task)
 
 
 @warehouse_tasks_router.get(
@@ -382,6 +467,7 @@ async def get_task_details(
 
 tasks_router: APIRouter = APIRouter()
 tasks_router.include_router(inbound_order_tasks_router)
+tasks_router.include_router(outbound_order_tasks_router)
 tasks_router.include_router(warehouse_tasks_router)
 
 
@@ -576,9 +662,14 @@ async def scan_step(
     _ensure_storekeeper_can_work(current_user, task)
 
     try:
-        step, shelf, rack_code, next_step_id = await task_service.scan_step(
-            session, task, step_id, data.qr
-        )
+        if task.task_type == TaskType.PICKING:
+            step, shelf, rack_code, next_step_id = await task_service.scan_pick_step(
+                session, task, step_id, data.qr
+            )
+        else:
+            step, shelf, rack_code, next_step_id = await task_service.scan_step(
+                session, task, step_id, data.qr
+            )
     except task_service.StepNotFoundError as error:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -629,42 +720,50 @@ async def complete_step(
     _ensure_storekeeper_can_work(current_user, task)
 
     try:
-        task = await task_service.complete_step(
-            session,
-            task,
-            step_id,
-            _extract_user_id(current_user),
-            data.actual_quantity,
-        )
-        completed_step:  WarehouseTaskStep | None = next(
-            (s for s in task.steps if s.id == step_id),
-            None
-        )
-        
-        lpn_value: str | None = None
-        if completed_step and completed_step.lpn_container:
-            lpn_value = getattr(completed_step.lpn_container, "qr", None)
-        
-        await audit_crud.create_audit_log(
-            session,
-            action=AuditEventType.TASK_STEP_COMPLETED,
-            user_id=_extract_user_id(current_user),
-            entity_type=AuditEntityType.WAREHOUSE_TASK_STEP,
-            entity_id=step_id,
-            details={
-                "task_id": task.id,
-                "inbound_order_id": task.inbound_order_id,
-                "product_id": completed_step.product_id if completed_step else None,
-                "sku_code": completed_step.product.sku_code if completed_step else None,
-                "target_shelf_id": completed_step.target_shelf_id if completed_step else None,
-                "lpn_container_id": completed_step.lpn_container_id if completed_step else None,
-                "lpn_qr": lpn_value,
-                "quantity": str(completed_step.actual_quantity) if completed_step else None,
-                "task_status": task.task_status.value,
-            },
-            request=request,
-            commit=True,
-        )
+        if task.task_type == TaskType.PICKING:
+            task = await task_service.complete_pick_step(
+                session,
+                task,
+                step_id,
+                _extract_user_id(current_user),
+            )
+        else:
+            task = await task_service.complete_step(
+                session,
+                task,
+                step_id,
+                _extract_user_id(current_user),
+                data.actual_quantity,
+            )
+            completed_step:  WarehouseTaskStep | None = next(
+                (s for s in task.steps if s.id == step_id),
+                None
+            )
+            
+            lpn_value: str | None = None
+            if completed_step and completed_step.lpn_container:
+                lpn_value = getattr(completed_step.lpn_container, "qr", None)
+            
+            await audit_crud.create_audit_log(
+                session,
+                action=AuditEventType.TASK_STEP_COMPLETED,
+                user_id=_extract_user_id(current_user),
+                entity_type=AuditEntityType.WAREHOUSE_TASK_STEP,
+                entity_id=step_id,
+                details={
+                    "task_id": task.id,
+                    "inbound_order_id": task.inbound_order_id,
+                    "product_id": completed_step.product_id if completed_step else None,
+                    "sku_code": completed_step.product.sku_code if completed_step else None,
+                    "target_shelf_id": completed_step.target_shelf_id if completed_step else None,
+                    "lpn_container_id": completed_step.lpn_container_id if completed_step else None,
+                    "lpn_qr": lpn_value,
+                    "quantity": str(completed_step.actual_quantity) if completed_step else None,
+                    "task_status": task.task_status.value,
+                },
+                request=request,
+                commit=True,
+            )
     except task_service.StepNotFoundError as error:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,

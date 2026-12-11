@@ -10,13 +10,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import get_async_session
-from app.core.enums import (
-    OrderStatus,
-    OrderType,
-    RoleName,
-    AuditEventType,
-    AuditEntityType
-)
+from app.core.enums import OrderStatus, OrderType, RoleName
 from app.core.rbac import ADMIN_ROLES, ALL_ROLES
 from app.core.units import volume_m3
 from app.routers.map import _check_warehouse_access
@@ -40,7 +34,10 @@ from app.orders.schemas import (
     OutboundOrderItemResponse,
     PostOrderResult,
     ShelfPlacementItem,
+    StockDetailResponse,
     StockLevelResponse,
+    StockDetailListResponse,
+    StockDetailResponse
 )
 from app.products.models import Product
 from app.stock import service as stock_service
@@ -869,26 +866,18 @@ async def get_stock_levels(
                     detail=f"Некоректний id товару: {raw}",
                 ) from None
 
-    totals: dict[int, Decimal] = {}
-    if warehouse_id is not None:
-        totals = await stock_service.get_available_quantities(
-            session, warehouse_id, parsed_ids
-        )
-    else:
-        stmt = select(
-            StockItem.product_id,
-            func.sum(StockItem.quantity),
-        ).group_by(StockItem.product_id)
-        if parsed_ids is not None:
-            if not parsed_ids:
-                return []
-            stmt = stmt.where(StockItem.product_id.in_(parsed_ids))
-        for product_id, quantity in (await session.execute(stmt)).all():
-            totals[product_id] = Decimal(str(quantity))
+    totals = await stock_service.get_stock_quantities(
+        session,
+        warehouse_id,
+        parsed_ids,
+    )
 
     if parsed_ids is not None:
         for product_id in parsed_ids:
-            totals.setdefault(product_id, Decimal("0"))
+            totals.setdefault(
+                product_id,
+                stock_service.StockQuantities(),
+            )
 
     if not totals:
         return []
@@ -912,11 +901,92 @@ async def get_stock_levels(
                 if product_id in products
                 else ""
             ),
-            available=str(quantity),
-            reserved="0",
+            actual=str(quantities.actual),
+            available=str(quantities.available),
+            reserved=str(quantities.reserved),
         )
-        for product_id, quantity in sorted(totals.items())
+        for product_id, quantities in sorted(totals.items())
     ]
+
+
+@stock_router.get(
+    "/details",
+    response_model=StockDetailListResponse,
+    summary="Деталізовані залишки товарів",
+)
+async def get_stock_details(
+    search: str | None = Query(
+        None,
+        max_length=255,
+        description="Пошук за SKU або назвою товару",
+    ),
+    warehouse_id: int | None = Query(
+        None,
+        gt=0,
+        description="ID складу",
+    ),
+    category_id: int | None = Query(
+        None,
+        gt=0,
+        description="ID категорії товару",
+    ),
+    shelf_id: int | None = Query(
+        None,
+        gt=0,
+        description="ID полиці",
+    ),
+    inbound_order_id: int | None = Query(
+        None,
+        gt=0,
+        description="ID прихідної накладної (партії)",
+    ),
+    lpn_container_id: int | None = Query(
+        None,
+        gt=0,
+        description="ID LPN-контейнера",
+    ),
+    page: int = Query(
+        1,
+        ge=1,
+        description="Номер сторінки",
+    ),
+    page_size: int = Query(
+        20,
+        ge=1,
+        le=100,
+        description="Кількість записів на сторінці",
+    ),
+    current_user: dict = Depends(require_authenticated),
+    session: AsyncSession = Depends(get_async_session),
+) -> StockDetailListResponse:
+
+    warehouse_id = _scoped_warehouse(
+        current_user,
+        warehouse_id,
+    )
+
+    items, total = await stock_service.get_stock_details(
+        session,
+        warehouse_id=warehouse_id,
+        search=search,
+        category_id=category_id,
+        shelf_id=shelf_id,
+        inbound_order_id=inbound_order_id,
+        lpn_container_id=lpn_container_id,
+        page=page,
+        page_size=page_size,
+    )
+
+    return StockDetailListResponse(
+        items=[
+            StockDetailResponse(**item)
+            for item in items
+        ],
+        total=total,
+        page=page,
+        page_size=page_size,
+        pages=max(1, math.ceil(total / page_size)),
+    )
 
 
 @router.get(
