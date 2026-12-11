@@ -648,3 +648,35 @@
   color: var(--color-muted);
   text-decoration: line-through;
 }
+
+/* Панель завдання на відбір */
+.panelHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+
+.stepState_picked {
+  background: var(--color-success-bg);
+  color: var(--color-success-text);
+}
+
+.stepState_waiting {
+  background: var(--color-track);
+  color: var(--color-muted);
+}
+
+.stepState_done {
+  background: var(--color-success-bg);
+  color: var(--color-success-text);
+  font-weight: 600;
+}
+
+.stepState_canceled {
+  background: var(--color-track);
+  color: var(--color-muted);
+  text-decoration: line-through;
+}

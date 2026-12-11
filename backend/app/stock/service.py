@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from decimal import Decimal, ROUND_DOWN
 from uuid import uuid4
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -18,7 +18,7 @@ from app.core.enums import (
 )
 from app.core.units import volume_m3
 from app.products.models import Product
-from app.stock.models import LpnContainer, StockItem, StockMovement
+from app.stock.models import LpnContainer, StockItem, StockMovement, StockReservation
 from app.warehouses.models import Rack, Shelf
 
 ZERO = Decimal("0")
@@ -38,6 +38,20 @@ def quantity_step(product: Product) -> Decimal:
 
 class StockError(Exception):
     pass
+
+
+@dataclass(frozen=True)
+class StockQuantities:
+    """Фактична, зарезервована та доступна кількість товару."""
+
+    actual: Decimal = ZERO
+    reserved: Decimal = ZERO
+
+    @property
+    def available(self) -> Decimal:
+        return self.actual - self.reserved
+
+
 
 @dataclass(frozen=True)
 class Shortage:
@@ -124,6 +138,79 @@ async def get_products(
     ).all()
     return {product.id: product for product in products}
 
+
+async def get_stock_quantities(
+    session: AsyncSession,
+    warehouse_id: int | None = None,
+    product_ids: list[int] | None = None,
+    *,
+    for_update: bool = False,
+) -> dict[int, StockQuantities]:
+    """Розраховує залишки товарів з урахуванням активних резервів."""
+
+    conditions = []
+
+    if warehouse_id is not None:
+        conditions.append(
+            StockItem.warehouse_id == warehouse_id
+        )
+
+    if product_ids is not None:
+        if not product_ids:
+            return {}
+
+        conditions.append(
+            StockItem.product_id.in_(product_ids)
+        )
+
+    if for_update:
+        lock_stmt = (
+            select(StockItem.id)
+            .where(*conditions)
+            .order_by(StockItem.id)
+            .with_for_update()
+        )
+        await session.execute(lock_stmt)
+
+    reservations = (
+        select(
+            StockReservation.stock_item_id,
+            func.sum(StockReservation.quantity).label("reserved"),
+        )
+        .group_by(StockReservation.stock_item_id)
+        .subquery()
+    )
+
+    stmt = (
+        select(
+            StockItem.product_id,
+            func.sum(StockItem.quantity).label("actual"),
+            func.coalesce(
+                func.sum(reservations.c.reserved),
+                ZERO,
+            ).label("reserved"),
+        )
+        .outerjoin(
+            reservations,
+            reservations.c.stock_item_id == StockItem.id,
+        )
+        .where(*conditions)
+        .group_by(StockItem.product_id)
+    )
+
+    rows = (await session.execute(stmt)).all()
+
+    return {
+        product_id: StockQuantities(
+            actual=Decimal(str(actual)),
+            reserved=Decimal(str(reserved)),
+        )
+        for product_id, actual, reserved in rows
+    }
+
+
+
+
 async def get_available_quantities(
     session: AsyncSession,
     warehouse_id: int,
@@ -131,23 +218,19 @@ async def get_available_quantities(
     *,
     for_update: bool = False,
 ) -> dict[int, Decimal]:
-    
-    stmt = select(
-        StockItem.product_id,
-        StockItem.quantity,
-    ).where(StockItem.warehouse_id == warehouse_id)
-    if product_ids is not None:
-        if not product_ids:
-            return {}
-        stmt = stmt.where(StockItem.product_id.in_(product_ids))
-    if for_update:
-        stmt = stmt.with_for_update()
+    """Повертає доступну кількість товарів з урахуванням резервів."""
 
-    rows = (await session.execute(stmt)).all()
-    totals: dict[int, Decimal] = {}
-    for product_id, quantity in rows:
-        totals[product_id] = totals.get(product_id, ZERO) + Decimal(str(quantity))
-    return totals
+    quantities = await get_stock_quantities(
+        session,
+        warehouse_id,
+        product_ids,
+        for_update=for_update,
+    )
+
+    return {
+        product_id: stock.available
+        for product_id, stock in quantities.items()
+    }
 
 async def get_stock_items(
     session: AsyncSession,
@@ -539,11 +622,19 @@ def _put_on_shelf(
     quantity: Decimal,
     user_id: int | None,
     order_id: int | None,
+    lpn_container_id: int | None = None,
 ) -> None:
     """Додає кількість на полицю і пише рух приходу; ``existing`` - уже завантажені залишки."""
 
+#зміна пошуку наявного залишку
     key = (shelf_id, product_id, package_type)
-    stock_item = existing.get(key)
+
+    stock_item = (
+        existing.get(key)
+        if lpn_container_id is None
+        else None
+    )
+    #оновлення створення StockItem
     if stock_item is None:
         stock_item = StockItem(
             product_id=product_id,
@@ -551,9 +642,12 @@ def _put_on_shelf(
             warehouse_id=warehouse_id,
             quantity=quantity,
             package_type=package_type,
+            lpn_container_id=lpn_container_id,
         )
         session.add(stock_item)
-        existing[key] = stock_item
+
+        if lpn_container_id is None:
+            existing[key] = stock_item
     else:
         stock_item.quantity = Decimal(str(stock_item.quantity)) + quantity
 
@@ -578,24 +672,15 @@ async def store_on_shelf(
     package_type: str,
     shelf_id: int,
     quantity: Decimal,
+    lpn_container_id: int,
     user_id: int | None = None,
     order_id: int | None = None,
 ) -> None:
-    """Зараховує одну партію на полицю: так завершується крок розміщення LPN."""
+    """Зараховує товар LPN на полицю окремим записом залишку."""
 
-    stock_item = await session.scalar(
-        select(StockItem)
-        .where(
-            StockItem.shelf_id == shelf_id,
-            StockItem.product_id == product_id,
-            StockItem.package_type == package_type,
-        )
-        .with_for_update()
-    )
-    existing = {} if stock_item is None else {(shelf_id, product_id, package_type): stock_item}
     _put_on_shelf(
         session,
-        existing,
+        {},
         warehouse_id,
         product_id=product_id,
         package_type=package_type,
@@ -603,9 +688,10 @@ async def store_on_shelf(
         quantity=quantity,
         user_id=user_id,
         order_id=order_id,
+        lpn_container_id=lpn_container_id,
     )
-    await session.flush()
 
+    await session.flush()
 
 async def place_incoming(
     session: AsyncSession,
@@ -624,7 +710,10 @@ async def place_incoming(
 
     existing = {
         (item.shelf_id, item.product_id, item.package_type): item
-        for item in await get_stock_items(session, warehouse_id, for_update=True)
+        for item in await get_stock_items(
+            session, warehouse_id, for_update=True
+        )
+        if item.lpn_container_id is None
     }
     for take in takes:
         _put_on_shelf(
@@ -696,7 +785,12 @@ async def remove_outgoing(
     products = await get_products(session, [item[0] for item in items])
     stock_items = await get_stock_items(session, warehouse_id, for_update=True)
 
-    stock_items.sort(key=lambda item: (item.product_id, item.shelf_id, item.id))
+    # FIFO: спершу найстаріший залишок (за датою надходження, потім id),
+    # а не довільний порядок за полицею. Так списання завжди бере
+    # найстаріші LPN/партії, як вимагає облік.
+    stock_items.sort(
+        key=lambda item: (item.product_id, item.created_at, item.id)
+    )
     by_product: dict[int, list[StockItem]] = {}
     for stock_item in stock_items:
         by_product.setdefault(stock_item.product_id, []).append(stock_item)
@@ -794,3 +888,66 @@ async def create_lpn_container(
     await session.flush()
 
     return container
+
+async def pick_from_shelf(
+    session: AsyncSession,
+    warehouse_id: int,
+    *,
+    product_id: int,
+    package_type: str,
+    shelf_id: int,
+    quantity: Decimal,
+    user_id: int | None = None,
+    order_id: int | None = None,
+) -> Decimal:
+    """Списує товар із конкретної полиці (крок відбору).
+
+    Повертає фактично списану кількість. Якщо на полиці менше, ніж треба,
+    кидає :class:`InsufficientStockError`.
+    """
+
+    requested: Decimal = Decimal(str(quantity))
+    stock_item: StockItem | None = await session.scalar(
+        select(StockItem)
+        .where(
+            StockItem.warehouse_id == warehouse_id,
+            StockItem.product_id == product_id,
+            StockItem.package_type == package_type,
+            StockItem.shelf_id == shelf_id,
+        )
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+
+    available: Decimal = (
+        Decimal(str(stock_item.quantity)) if stock_item is not None else Decimal("0")
+    )
+    if stock_item is None or available < requested:
+        raise InsufficientStockError(
+            [
+                Shortage(
+                    product_id=product_id,
+                    product_name="",
+                    sku_code="",
+                    requested=requested,
+                    available=available,
+                )
+            ]
+        )
+
+    stock_item.quantity = available - requested
+    if stock_item.quantity == 0:
+        await session.delete(stock_item)
+
+    session.add(
+        StockMovement(
+            product_id=product_id,
+            shelf_id=shelf_id,
+            warehouse_id=warehouse_id,
+            quantity=-requested,
+            movement_type=StockMovementType.OUTBOUND_ORDER,
+            order_id=order_id,
+            created_by_user_id=user_id,
+        )
+    )
+    return requested

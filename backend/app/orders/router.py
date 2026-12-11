@@ -6,7 +6,7 @@ from datetime import datetime
 from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import get_async_session
@@ -38,7 +38,7 @@ from app.orders.schemas import (
 )
 from app.products.models import Product
 from app.stock import service as stock_service
-from app.stock.models import StockItem
+
 
 router: APIRouter = APIRouter(
     prefix="/api/v1/inbound-orders",
@@ -817,26 +817,18 @@ async def get_stock_levels(
                     detail=f"Некоректний id товару: {raw}",
                 ) from None
 
-    totals: dict[int, Decimal] = {}
-    if warehouse_id is not None:
-        totals = await stock_service.get_available_quantities(
-            session, warehouse_id, parsed_ids
-        )
-    else:
-        stmt = select(
-            StockItem.product_id,
-            func.sum(StockItem.quantity),
-        ).group_by(StockItem.product_id)
-        if parsed_ids is not None:
-            if not parsed_ids:
-                return []
-            stmt = stmt.where(StockItem.product_id.in_(parsed_ids))
-        for product_id, quantity in (await session.execute(stmt)).all():
-            totals[product_id] = Decimal(str(quantity))
+    totals = await stock_service.get_stock_quantities(
+        session,
+        warehouse_id,
+        parsed_ids,
+    )
 
     if parsed_ids is not None:
         for product_id in parsed_ids:
-            totals.setdefault(product_id, Decimal("0"))
+            totals.setdefault(
+                product_id,
+                stock_service.StockQuantities(),
+            )
 
     if not totals:
         return []
@@ -860,10 +852,11 @@ async def get_stock_levels(
                 if product_id in products
                 else ""
             ),
-            available=str(quantity),
-            reserved="0",
+            actual=str(quantities.actual),
+            available=str(quantities.available),
+            reserved=str(quantities.reserved),
         )
-        for product_id, quantity in sorted(totals.items())
+        for product_id, quantities in sorted(totals.items())
     ]
 
 
