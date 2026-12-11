@@ -6,10 +6,10 @@ from sqlalchemy import func, select, or_, and_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.warehouses.models import Rack, Zone, Warehouse, WarehouseObstacle
-from app.warehouses.schemas import DashboardRackFillResponse, DashboardResponse
+from app.warehouses.schemas import DashboardRackFillResponse, DashboardOperationResponse, DashboardResponse
 from app.warehouses.services.fill_service import get_rack_fills, get_warehouse_capacity
 
-from app.core.enums import TaskStatus, AuditEntityType, AuditEventType
+from app.core.enums import TaskStatus, TaskType,AuditEntityType, AuditEventType
 from app.tasks.models import WarehouseTask
 
 from datetime import datetime, timezone, timedelta
@@ -215,7 +215,74 @@ async def get_operations_today(
     return result.scalar_one()
 
 
+async def get_recent_operations(
+    session: AsyncSession,
+    warehouse_id: int,
+) -> list[DashboardOperationResponse]:
+    """Повертає останні 10 складських операцій."""
 
+    # Отримуємо останні складські операції конкретного складу
+    result = await session.execute(
+        select(
+            AuditLog.id,
+            AuditLog.created_at,
+            AuditLog.action,
+            AuditLog.details,
+        )
+        .where(
+            AuditLog.details["warehouse_id"].as_integer() == warehouse_id,
+            or_(
+                AuditLog.action == AuditEventType.TASK_STEP_COMPLETED,
+                and_(
+                    AuditLog.action == AuditEventType.ORDER_POSTED,
+                    AuditLog.entity_type == AuditEntityType.OUTBOUND_ORDER,
+                ),
+            ),
+        )
+        .order_by(
+            AuditLog.created_at.desc(),
+            AuditLog.id.desc(),
+        )
+        .limit(10)
+    )
+
+    recent_operations: list[DashboardOperationResponse] = []
+
+    # Формуємо зрозумілий опис кожної операції
+    for log_id, created_at, action, details in result.all():
+        details = details or {}
+
+        if action == AuditEventType.TASK_STEP_COMPLETED:
+            task_type = details.get("task_type")
+
+            if task_type == TaskType.PUTAWAY.value:
+                description = "Розміщено товар"
+            elif task_type == TaskType.PICKING.value:
+                description = "Відібрано товар"
+            else:
+                description = "Завершено крок складського завдання"
+
+            sku_code = details.get("sku_code")
+
+            if sku_code:
+                description += f" (SKU: {sku_code})"
+
+        else:
+            description = "Проведено видаткову накладну"
+            invoice_number = details.get("invoice_number")
+
+            if invoice_number:
+                description += f" №{invoice_number}"
+
+        recent_operations.append(
+            DashboardOperationResponse(
+                log_id=log_id,
+                timestamp=created_at,
+                action=description,
+            )
+        )
+
+    return recent_operations
 
 
 async def get_dashboard(
@@ -255,6 +322,12 @@ async def get_dashboard(
         session,
         warehouse.id,
     )
+    
+    # Отримуємо останні складські операції
+    recent_operations = await get_recent_operations(
+        session,
+        warehouse.id,
+    )
 
     return DashboardResponse(
         racks_count=len(racks),
@@ -266,5 +339,5 @@ async def get_dashboard(
         total_area_m2=total_area_m2,
         updated_at=datetime.now(timezone.utc),
         rack_fill=rack_fill,
-        recent_operations=None,
+        recent_operations=recent_operations,
     )

@@ -254,7 +254,7 @@ class DashboardResponse(BaseModel):
     rack_fill: list[DashboardRackFillResponse]
 
     # Останні складські операції з журналу дій
-    recent_operations: list[DashboardOperationResponse] | None
+    recent_operations: list[DashboardOperationResponse] 
 class ShelfStockItemResponse(BaseModel):
     stock_item_id: int
     product_id: int
