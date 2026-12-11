@@ -152,12 +152,24 @@ async def test_posting_reserved_shelf_goes_elsewhere(client: AsyncClient):
     assert [p["shelf_id"] for p in posted.json()["placements"]] == [a2]
 
 
+
 async def test_store_on_shelf_adds_stock_and_movement(client: AsyncClient):
     token = await login(client, ADMIN)
     fixture = await _fixture(client, token)
     a1, _ = fixture["shelf_ids"]
 
+    order = await _draft_order(client, token, fixture, "7")
+    order_id = order["inbound_order_id"]
+
     for quantity in ("3", "4"):
+        lpn_id = await _reserve(
+            fixture,
+            order,
+            a1,
+            quantity,
+            LpnStatus.STORED,
+        )
+
         async with async_session_maker() as session:
             await stock_service.store_on_shelf(
                 session,
@@ -166,15 +178,21 @@ async def test_store_on_shelf_adds_stock_and_movement(client: AsyncClient):
                 package_type="box",
                 shelf_id=a1,
                 quantity=Decimal(quantity),
-                order_id=999,
+                lpn_container_id=lpn_id,
+                order_id=order_id,
             )
             await session.commit()
 
     stock = await client.get(
         STOCK,
         headers=auth(token),
-        params={"warehouse_id": fixture["warehouse_id"], "product_ids": fixture["product_id"]},
+        params={
+            "warehouse_id": fixture["warehouse_id"],
+            "product_ids": fixture["product_id"],
+        },
     )
+
+    assert stock.status_code == 200, stock.text
     assert Decimal(stock.json()[0]["available"]) == Decimal("7")
 
     async with async_session_maker() as session:
@@ -186,7 +204,11 @@ async def test_store_on_shelf_adds_stock_and_movement(client: AsyncClient):
                 )
             )
         ).all()
-    assert sorted(Decimal(str(m)) for m in movements) == [Decimal("3"), Decimal("4")]
+
+    assert sorted(Decimal(str(m)) for m in movements) == [
+        Decimal("3"),
+        Decimal("4"),
+    ]
 
 
 async def _lpn_statuses(client: AsyncClient, token: str, order: dict) -> list[str]:

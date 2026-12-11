@@ -7,6 +7,16 @@ export const createTaskFromInboundOrder = (
   payload: { assignee_user_ids?: number[]; priority?: number; notes?: string } = {},
 ) => request<WarehouseTask>(`/inbound-orders/${orderId}/tasks`, { method: 'POST', body: payload });
 
+/** POST /outbound-orders/{id}/tasks - завдання на відбір за вихідною накладною. */
+export const createPickTaskFromOutboundOrder = (
+  orderId: number,
+  payload: { assignee_user_ids?: number[]; priority?: number; notes?: string } = {},
+) => request<WarehouseTask>(`/outbound-orders/${orderId}/tasks`, { method: 'POST', body: payload });
+
+/** GET /outbound-orders/{id}/task - активне завдання на відбір (404, якщо ще немає). */
+export const getOutboundOrderTask = (orderId: number) =>
+  request<WarehouseTask>(`/outbound-orders/${orderId}/task`);
+
 /** GET /inbound-orders/{id}/task - завдання, створене з накладної (404, якщо ще немає). */
 export const getInboundOrderTask = (orderId: number) => request<WarehouseTask>(`/inbound-orders/${orderId}/task`);
 

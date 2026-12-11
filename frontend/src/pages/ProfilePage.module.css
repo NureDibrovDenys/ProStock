@@ -1,0 +1,112 @@
+
+.page {
+  display: flex;
+  justify-content: center;
+  padding-top: 40px;
+}
+
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  width: 100%;
+  max-width: 560px;
+  padding: 40px;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+}
+
+.title {
+  font-size: 28px;
+  font-weight: 600;
+}
+
+.profile {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.avatar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 64px;
+  height: 64px;
+  border-radius: 50%;
+  background: var(--color-primary-soft);
+  color: var(--color-primary);
+}
+
+.userInfo {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.userInfo h2 {
+  font-size: 20px;
+  font-weight: 600;
+}
+
+.userInfo p {
+  font-size: 14px;
+  color: var(--color-muted);
+}
+
+.role {
+  margin-top: 4px;
+}
+
+.divider {
+  height: 1px;
+  background: var(--color-border);
+}
+
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.subtitle {
+  font-size: 20px;
+  font-weight: 600;
+}
+
+.showPasswords {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.showPasswords input {
+  accent-color: var(--color-primary);
+  cursor: pointer;
+}
+
+.hint {
+  padding: 12px;
+  border-radius: var(--radius-sm);
+  background: var(--color-canvas);
+  font-size: 13px;
+  color: var(--color-muted);
+}
+
+.error {
+  font-size: 14px;
+  color: var(--color-danger);
+}
+
+@media (max-width: 560px) {
+  .page {
+    padding-top: 0;
+  }
+
+  .card {
+    padding: 24px;
+  }
+}

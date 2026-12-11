@@ -33,3 +33,24 @@ export async function logout(): Promise<void> {
 
 /** GET /api/v1/auth/me - актуальний профіль (роль, права, статус). */
 export const getProfile = () => request<AuthUser & { created_at: string }>('/auth/me');
+
+/** POST /api/v1/auth/change-password - зміна власного пароля. */
+export async function changePassword(
+  currentPassword: string,
+  newPassword: string,
+): Promise<Session> {
+  const data = await request<TokenResponse>('/auth/change-password', {
+    method: 'POST',
+    body: {
+      current_password: currentPassword,
+      new_password: newPassword,
+    },
+  });
+
+  setAccessToken(data.access_token);
+
+  return {
+    user: data.user,
+    expiresAt: Date.now() + data.expires_in * 1000,
+  };
+}
