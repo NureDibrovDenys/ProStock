@@ -203,6 +203,45 @@ class StockLevelResponse(BaseModel):
     available: str
     reserved: str = "0"
 
+class StockDetailResponse(BaseModel):
+    """Деталізований залишок товару на полиці."""
+
+    stock_item_id: int
+
+    product_id: int
+    product_name: str
+    sku_code: str
+    unit_of_measure: str
+
+    category_id: int
+    category_name: str
+
+    warehouse_id: int
+    shelf_id: int
+    shelf_code: str
+    rack_code: str
+
+    package_type: str
+
+    lpn_container_id: int | None = None
+    lpn_qr: str | None = None
+
+    inbound_order_id: int | None = None
+    invoice_number: str | None = None
+
+    actual: str
+    reserved: str
+    available: str
+
+class StockDetailListResponse(BaseModel):
+    """Список деталізованих залишків із пагінацією."""
+
+    items: list[StockDetailResponse]
+    total: int
+    page: int
+    page_size: int
+    pages: int
+
 class CapacityCheckResponse(BaseModel):
     
 

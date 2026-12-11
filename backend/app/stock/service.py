@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from decimal import Decimal, ROUND_DOWN
 from uuid import uuid4
 
-from sqlalchemy import delete, select, func
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -17,7 +17,7 @@ from app.core.enums import (
     UnitOfMeasure,
 )
 from app.core.units import volume_m3
-from app.products.models import Product
+from app.products.models import Product, Category
 from app.stock.models import LpnContainer, StockItem, StockMovement, StockReservation
 from app.warehouses.models import Rack, Shelf
 
@@ -261,6 +261,163 @@ async def _active_shelves(session: AsyncSession, warehouse_id: int) -> list[Shel
         )
     ).all()
     return [shelf for shelf in shelves if shelf.status == ShelfStatus.ACTIVE]
+
+
+async def get_stock_details(
+    session: AsyncSession,
+    *,
+    warehouse_id: int | None = None,
+    search: str | None = None,
+    category_id: int | None = None,
+    shelf_id: int | None = None,
+    inbound_order_id: int | None = None,
+    lpn_container_id: int | None = None,
+    page: int = 1,
+    page_size: int = 20,
+) -> tuple[list[dict], int]:
+    """Отримати деталізовані залишки з фільтрацією та пагінацією."""
+
+    from app.orders.models import InboundOrder, InboundOrderItem
+
+    # Формуємо основний запит для отримання залишків.
+    stmt = (
+        select(
+            StockItem.id.label("stock_item_id"),
+            Product.id.label("product_id"),
+            Product.name.label("product_name"),
+            Product.sku_code.label("sku_code"),
+            Product.unit_of_measure.label("unit_of_measure"),
+            Category.id.label("category_id"),
+            Category.name.label("category_name"),
+            StockItem.warehouse_id.label("warehouse_id"),
+            Shelf.id.label("shelf_id"),
+            Shelf.code.label("shelf_code"),
+            Rack.code.label("rack_code"),
+            StockItem.package_type.label("package_type"),
+            LpnContainer.id.label("lpn_container_id"),
+            LpnContainer.qr.label("lpn_qr"),
+            InboundOrder.id.label("inbound_order_id"),
+            InboundOrder.invoice_number.label("invoice_number"),
+            StockItem.quantity.label("actual"),
+        )
+        .select_from(StockItem)
+        .join(Product, StockItem.product_id == Product.id)
+        .join(Category, Product.category_id == Category.id)
+        .join(Shelf, StockItem.shelf_id == Shelf.id)
+        .join(Rack, Shelf.rack_id == Rack.id)
+        .outerjoin(
+            LpnContainer,
+            StockItem.lpn_container_id == LpnContainer.id,
+        )
+        .outerjoin(
+            InboundOrderItem,
+            LpnContainer.inbound_order_item_id == InboundOrderItem.id,
+        )
+        .outerjoin(
+            InboundOrder,
+            InboundOrderItem.inbound_order_id == InboundOrder.id,
+        )
+    )
+
+    # Фільтрація залишків.
+    if warehouse_id is not None:
+        stmt = stmt.where(
+            StockItem.warehouse_id == warehouse_id
+        )
+
+    if category_id is not None:
+        stmt = stmt.where(
+            Product.category_id == category_id
+        )
+
+    if shelf_id is not None:
+        stmt = stmt.where(
+            StockItem.shelf_id == shelf_id
+        )
+
+    if inbound_order_id is not None:
+        stmt = stmt.where(
+            InboundOrder.id == inbound_order_id
+        )
+
+    if lpn_container_id is not None:
+        stmt = stmt.where(
+            StockItem.lpn_container_id == lpn_container_id
+        )
+
+    # Пошук за SKU або назвою без урахування регістру.
+    if search and search.strip():
+        search_value = (
+            search.strip()
+            .replace("!", "!!")
+            .replace("%", "!%")
+            .replace("_", "!_")
+        )
+        pattern = f"%{search_value}%"
+
+        stmt = stmt.where(
+            or_(
+                Product.sku_code.ilike(pattern, escape="!"),
+                Product.name.ilike(pattern, escape="!"),
+            )
+        )
+
+    # Загальна кількість записів до застосування пагінації.
+    total = await session.scalar(
+        select(func.count()).select_from(stmt.subquery())
+    ) or 0
+
+    if total == 0:
+        return [], 0
+
+    # Обчислюємо суму резервів для кожного StockItem.
+    reservations = (
+        select(
+            StockReservation.stock_item_id,
+            func.sum(StockReservation.quantity).label("reserved"),
+        )
+        .group_by(StockReservation.stock_item_id)
+        .subquery()
+    )
+
+    stmt = (
+        stmt.outerjoin(
+            reservations,
+            reservations.c.stock_item_id == StockItem.id,
+        )
+        .add_columns(
+            func.coalesce(
+                reservations.c.reserved,
+                ZERO,
+            ).label("reserved")
+        )
+        .order_by(Product.sku_code, StockItem.id)
+        .offset((page - 1) * page_size)
+        .limit(page_size)
+    )
+
+    rows = (await session.execute(stmt)).mappings().all()
+
+    items = []
+
+    for row in rows:
+        item = dict(row)
+
+        actual = Decimal(str(item["actual"]))
+        reserved = Decimal(str(item["reserved"]))
+
+        item["unit_of_measure"] = UnitOfMeasure(
+            item["unit_of_measure"]
+        ).value
+
+        item["actual"] = str(actual)
+        item["reserved"] = str(reserved)
+        item["available"] = str(actual - reserved)
+
+        items.append(item)
+
+    return items, total
+
 
 async def _reserved_rows(
     session: AsyncSession, warehouse_id: int, *, for_update: bool = False
