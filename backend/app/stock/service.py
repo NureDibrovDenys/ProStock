@@ -696,7 +696,12 @@ async def remove_outgoing(
     products = await get_products(session, [item[0] for item in items])
     stock_items = await get_stock_items(session, warehouse_id, for_update=True)
 
-    stock_items.sort(key=lambda item: (item.product_id, item.shelf_id, item.id))
+    # FIFO: спершу найстаріший залишок (за датою надходження, потім id),
+    # а не довільний порядок за полицею. Так списання завжди бере
+    # найстаріші LPN/партії, як вимагає облік.
+    stock_items.sort(
+        key=lambda item: (item.product_id, item.created_at, item.id)
+    )
     by_product: dict[int, list[StockItem]] = {}
     for stock_item in stock_items:
         by_product.setdefault(stock_item.product_id, []).append(stock_item)
