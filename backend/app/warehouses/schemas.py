@@ -243,7 +243,7 @@ class DashboardResponse(BaseModel):
     zones_count: int
     fill_percent: float
 
-    operations_today: int | None 
+    operations_today: int  
     active_tasks: int
 
     free_area_m2: float

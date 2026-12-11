@@ -2,17 +2,20 @@ from __future__ import annotations
 
 from decimal import Decimal
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, or_, and_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.warehouses.models import Rack, Zone, Warehouse, WarehouseObstacle
 from app.warehouses.schemas import DashboardRackFillResponse, DashboardResponse
 from app.warehouses.services.fill_service import get_rack_fills, get_warehouse_capacity
 
-from app.core.enums import TaskStatus
+from app.core.enums import TaskStatus, AuditEntityType, AuditEventType
 from app.tasks.models import WarehouseTask
 
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
+from zoneinfo import ZoneInfo
+from app.logs.models import AuditLog
+
 
 
 async def get_dashboard_structure(
@@ -133,6 +136,88 @@ async def get_active_tasks_count(
 
     return result.scalar_one()
 
+
+
+async def get_operations_today(
+    session: AsyncSession,
+    warehouse_id: int,
+) -> int:
+    """Повертає кількість складських операцій за поточний день."""
+
+    # Визначаємо межі поточного дня за київським часом
+    now = datetime.now(ZoneInfo("Europe/Kyiv"))
+
+    start_of_day = now.replace(
+        hour=0,
+        minute=0,
+        second=0,
+        microsecond=0,
+    )
+
+    end_of_day = start_of_day + timedelta(days=1)
+
+    # Підраховуємо виконані складські операції
+    result = await session.execute(
+        select(func.count(AuditLog.id))
+        .where(
+            AuditLog.details["warehouse_id"].as_integer() == warehouse_id,
+            AuditLog.created_at >= start_of_day,
+            AuditLog.created_at < end_of_day,
+            or_(
+                AuditLog.action == AuditEventType.TASK_STEP_COMPLETED,
+                and_(
+                    AuditLog.action == AuditEventType.ORDER_POSTED,
+                    AuditLog.entity_type == AuditEntityType.OUTBOUND_ORDER,
+                ),
+            ),
+        )
+    )
+
+    return result.scalar_one()
+
+
+
+async def get_operations_today(
+    session: AsyncSession,
+    warehouse_id: int,
+) -> int:
+    """Повертає кількість складських операцій за поточний день."""
+
+    # Визначаємо межі поточного дня за київським часом
+    now = datetime.now(ZoneInfo("Europe/Kyiv"))
+
+    start_of_day = now.replace(
+        hour=0,
+        minute=0,
+        second=0,
+        microsecond=0,
+    )
+
+    end_of_day = start_of_day + timedelta(days=1)
+
+    # Підраховуємо виконані складські операції
+    result = await session.execute(
+        select(func.count(AuditLog.id))
+        .where(
+            AuditLog.details["warehouse_id"].as_integer() == warehouse_id,
+            AuditLog.created_at >= start_of_day,
+            AuditLog.created_at < end_of_day,
+            or_(
+                AuditLog.action == AuditEventType.TASK_STEP_COMPLETED,
+                and_(
+                    AuditLog.action == AuditEventType.ORDER_POSTED,
+                    AuditLog.entity_type == AuditEntityType.OUTBOUND_ORDER,
+                ),
+            ),
+        )
+    )
+
+    return result.scalar_one()
+
+
+
+
+
 async def get_dashboard(
     session: AsyncSession,
     warehouse: Warehouse,
@@ -164,12 +249,18 @@ async def get_dashboard(
         session,
         warehouse.id,
     )
+    
+    # Підраховуємо складські операції за поточний день
+    operations_today = await get_operations_today(
+        session,
+        warehouse.id,
+    )
 
     return DashboardResponse(
         racks_count=len(racks),
         zones_count=zones_count,
         fill_percent=fill_percent,
-        operations_today=None,
+        operations_today=operations_today,
         active_tasks=active_tasks,
         free_area_m2=free_area_m2,
         total_area_m2=total_area_m2,
