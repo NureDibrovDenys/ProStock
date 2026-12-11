@@ -17,6 +17,10 @@ import {
 } from '../api/orders';
 import { getProduct } from '../api/products';
 import {
+  createPickTaskFromOutboundOrder,
+  getOutboundOrderTask,
+} from '../api/tasks';
+import {
   UNIT_LABELS,
   type OrderStatus,
   type OutboundOrder,
@@ -24,6 +28,8 @@ import {
   type OutboundOrderPayload,
   type PackageType,
   type Product,
+  type TaskStatus,
+  type WarehouseTaskStep,
 } from '../api/types';
 import { Button } from '../components/Button';
 import { ProductPicker } from '../components/ProductPicker';
@@ -70,6 +76,7 @@ let nextKey = 1;
 const emptyLine = (): Line => ({ key: nextKey++, product: null, quantity: '', packageType: 'box' });
 
 const amountFormat = new Intl.NumberFormat('uk-UA', { maximumFractionDigits: 2 });
+const quantityFormat = new Intl.NumberFormat('uk-UA', { maximumFractionDigits: 3 });
 const unitLabel = (product: Product) => UNIT_LABELS[product.unit_of_measure] ?? product.unit_of_measure;
 
 function findDuplicates(lines: Line[]): Set<number> {
@@ -630,6 +637,15 @@ function OutboundOrderForm({ order, products }: { order: OutboundOrder | null; p
         </aside>
       </div>
 
+      {order && (
+        <PickTaskPanel
+          orderId={order.outbound_order_id}
+          canCreate={
+            order.order_status === 'draft' || order.order_status === 'in_progress'
+          }
+        />
+      )}
+
       {}
       <div className={cx(styles.card, styles.actions)}>
         <Button variant="cancel" onClick={() => navigate('/orders')}>
@@ -702,5 +718,132 @@ function StockCell({
     <span className={cx(styles.stock, styles.stockOk)}>
       <Check size={13} aria-hidden /> {text}
     </span>
+  );
+}
+
+// ── Завдання на відбір ────────────────────────────────────────────────────
+
+const stepShelf = (step: WarehouseTaskStep) =>
+  step.target_shelf_code
+    ? `${step.target_rack_code ? `${step.target_rack_code} · ` : ''}${step.target_shelf_code}`
+    : '—';
+
+const PICK_STATUS_LABELS: Record<TaskStatus, string> = {
+  new: 'у черзі',
+  assigned: 'призначено комірнику',
+  in_progress: 'у роботі',
+  completed: 'виконано',
+  canceled: 'скасовано',
+};
+
+const PICK_STEP_LABELS: Record<'waiting' | 'picked' | 'done' | 'canceled', string> = {
+  waiting: 'очікує',
+  picked: 'набрано',
+  done: 'виконано',
+  canceled: 'скасовано',
+};
+
+function pickStepState(step: WarehouseTaskStep): 'waiting' | 'picked' | 'done' | 'canceled' {
+  if (step.step_status === 'canceled') return 'canceled';
+  if (step.step_status === 'completed') return 'done';
+  if (step.lpn_accepted_at) return 'picked';
+  return 'waiting';
+}
+
+function PickTaskPanel({ orderId, canCreate }: { orderId: number; canCreate: boolean }) {
+  const queryClient = useQueryClient();
+  const taskQuery = useQuery({
+    queryKey: ['pick-task', orderId],
+    queryFn: () => getOutboundOrderTask(orderId),
+    retry: false,
+  });
+
+  const createMutation = useMutation({
+    mutationFn: () => createPickTaskFromOutboundOrder(orderId, {}),
+    onSuccess: () => {
+      toast.success('Завдання на відбір сформовано');
+      void queryClient.invalidateQueries({ queryKey: ['pick-task', orderId] });
+      void queryClient.invalidateQueries({ queryKey: ['outbound-order', orderId] });
+    },
+    onError: (error) => {
+      toast.error(error instanceof ApiError ? error.message : 'Не вдалося сформувати завдання');
+    },
+  });
+
+  const task = taskQuery.data;
+  if (!task && !canCreate) return null;
+
+  return (
+    <section className={styles.card}>
+      <div className={styles.panelHead}>
+        <h2 className={styles.cardTitle}>Завдання на відбір</h2>
+        {!task && canCreate && (
+          <Button
+            variant="secondary"
+            onClick={() => createMutation.mutate()}
+            disabled={createMutation.isPending}
+          >
+            {createMutation.isPending ? (
+              <>
+                <Loader size={16} className="spin" aria-hidden /> Формування…
+              </>
+            ) : (
+              'Сформувати завдання на відбір'
+            )}
+          </Button>
+        )}
+      </div>
+
+      {taskQuery.isPending && <LoadingState label="Шукаємо завдання…" />}
+      {taskQuery.isError && !canCreate && <ErrorState error={taskQuery.error} />}
+
+      {!task && canCreate && (
+        <p className={styles.info}>
+          Завдання ще не створене. Кроки побудуються з наявних LPN за FIFO і в порядку обходу складу.
+        </p>
+      )}
+
+      {task && (
+        <>
+          <p className={styles.info}>
+            Статус: <strong>{PICK_STATUS_LABELS[task.task_status]}</strong> · кроків: {task.steps.length}
+            {task.assignees.length > 0 && ` · призначено: ${task.assignees.length}`}
+          </p>
+          {task.steps.length > 0 && (
+            <table className={styles.stepTable}>
+              <thead>
+                <tr>
+                  <th scope="col">Крок</th>
+                  <th scope="col">LPN</th>
+                  <th scope="col">Товар</th>
+                  <th scope="col">Полиця</th>
+                  <th scope="col">Кількість</th>
+                  <th scope="col">Стан</th>
+                </tr>
+              </thead>
+              <tbody>
+                {task.steps.map((step) => {
+                  const state = pickStepState(step);
+                  return (
+                    <tr key={step.step_id}>
+                      <td className={styles.planShelf}>{step.step_order}</td>
+                      <td className={styles.planShelf}>{step.lpn_qr ?? '—'}</td>
+                      <td>{step.product_name}</td>
+                      <td>{stepShelf(step)}</td>
+                      <td>{quantityFormat.format(Number(step.planned_quantity))}</td>
+                      <td>
+                        <span className={cx(styles.stepState, styles[`stepState_${state}`])}>
+                          {PICK_STEP_LABELS[state]}
+                        </span>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          )}
+        </>
+      )}
+    </section>
   );
 }

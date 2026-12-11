@@ -613,7 +613,8 @@ export type TaskStepStatus = 'pending' | 'completed' | 'canceled';
 
 export interface WarehouseTaskStep {
   step_id: number;
-  inbound_order_item_id: number;
+  inbound_order_item_id: number | null;
+  outbound_order_item_id: number | null;
   product_id: number;
   product_name: string;
   sku_code: string;
@@ -645,7 +646,8 @@ export interface WarehouseTaskAssignee {
 export interface WarehouseTask {
   task_id: number;
   warehouse_id: number;
-  inbound_order_id: number;
+  inbound_order_id: number | null;
+  outbound_order_id: number | null;
   invoice_number: string;
   task_type: 'putaway' | 'picking';
   task_status: TaskStatus;
