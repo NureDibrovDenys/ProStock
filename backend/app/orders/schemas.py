@@ -195,12 +195,11 @@ class OrderListResponse(BaseModel):
     pages: int
 
 class StockLevelResponse(BaseModel):
-    
-
     product_id: int
     product_name: str
     sku_code: str
     unit_of_measure: str
+    actual: str
     available: str
     reserved: str = "0"
 

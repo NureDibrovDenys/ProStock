@@ -1089,12 +1089,23 @@ async def complete_step(
         )
 
     container: LpnContainer | None = None
+
     if step.lpn_container_id is not None:
         container = await session.scalar(
             select(LpnContainer)
             .where(LpnContainer.id == step.lpn_container_id)
             .with_for_update()
+            .execution_options(populate_existing=True)
         )
+
+        if container is None:
+            raise StepStateError("LPN-контейнер не знайдено")
+
+        if container.status != LpnStatus.RECEIVED:
+            raise StepStateError(
+                "LPN-контейнер не перебуває у статусі RECEIVED"
+            )
+
     if container is not None:
         await stock_service.store_on_shelf(
             session,
@@ -1103,9 +1114,11 @@ async def complete_step(
             package_type=step.package_type,
             shelf_id=step.target_shelf_id,
             quantity=planned,
+            lpn_container_id=container.id,
             user_id=user_id,
             order_id=task.inbound_order_id,
         )
+
         container.status = LpnStatus.STORED
         container.shelf_id = step.target_shelf_id
 
