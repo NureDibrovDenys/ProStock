@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { getDashboard } from '../api/warehouse';
+import { TurnoverReport } from '../components/TurnoverReport';
 import { useCurrentWarehouse } from '../hooks/useCurrentWarehouse';
 import { useWarehouseName } from '../hooks/useWarehouse';
 import { RackFillChart } from '../components/RackFillChart';
@@ -85,6 +86,10 @@ export function DashboardPage() {
               )}
             </Card>
           </div>
+
+          {warehouseId !== null && (
+            <TurnoverReport warehouseId={warehouseId} />
+          )}
         </>
       )}
     </>

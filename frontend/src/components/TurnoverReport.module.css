@@ -1,0 +1,117 @@
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.periods {
+  display: flex;
+  gap: 8px;
+}
+
+.periodButton {
+  min-height: 36px;
+  padding: 6px 14px;
+  font-size: 14px;
+}
+
+.total {
+  color: var(--color-muted);
+  font-size: 14px;
+}
+
+.classes {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0 0 18px;
+  padding: 0;
+  list-style: none;
+}
+
+.classRow {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 12px;
+  font-size: 15px;
+}
+
+.classLabel {
+  color: var(--color-text);
+}
+
+.classShare,
+.classQuantity {
+  font-variant-numeric: tabular-nums;
+  color: var(--color-muted);
+}
+
+.classBadge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 28px;
+  height: 24px;
+  border-radius: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #fff;
+}
+
+.classA {
+  background: var(--color-save);
+}
+
+.classB {
+  background: var(--color-primary);
+}
+
+.classC {
+  background: var(--color-muted);
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 15px;
+}
+
+.table th,
+.table td {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--color-border);
+  text-align: left;
+}
+
+.table th {
+  font-weight: 600;
+  color: var(--color-muted);
+  font-size: 13px;
+}
+
+.number {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.sku {
+  color: var(--color-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.muted {
+  color: var(--color-muted);
+  font-size: 15px;
+}
+
+@media (max-width: 720px) {
+  .table {
+    display: block;
+    overflow-x: auto;
+  }
+}

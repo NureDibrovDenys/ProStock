@@ -369,6 +369,12 @@ async def update_user(
     }
     is_self: bool = current_user["id"] == user_id
 
+    if is_self and payload.password is not None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Use the change-password endpoint to change your own password",
+        )
+
     if not is_admin and not is_self:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,

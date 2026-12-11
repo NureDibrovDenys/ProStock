@@ -4,6 +4,7 @@ import { RequireAdmin, RequirePermission } from './auth/RequirePermission';
 import { AppLayout } from './components/AppLayout';
 import { CounterpartyFormPage } from './pages/CounterpartyFormPage';
 import { DashboardPage } from './pages/DashboardPage';
+import { LogsPage } from './pages/LogsPage';
 import { DirectoriesPage } from './pages/DirectoriesPage';
 import { EmployeesPage } from './pages/EmployeesPage';
 import { InboundOrderFormPage } from './pages/InboundOrderFormPage';
@@ -17,6 +18,7 @@ import { RackPage } from './pages/RackPage';
 import { WarehousePage } from './pages/WarehousePage';
 import { WarehousesPage } from './pages/WarehousesPage';
 import { AUTH_ENABLED } from './config';
+import { ProfilePage } from './pages/ProfilePage';
 
 export function App() {
   return (
@@ -35,6 +37,7 @@ export function App() {
         <Route element={<AppLayout />}>
           <Route index element={<Navigate to="/products" replace />} />
           <Route path="/products" element={<ProductsPage />} />
+          <Route path="/profile" element={<ProfilePage />} />
           <Route
             path="/employees"
             element={
@@ -127,6 +130,7 @@ export function App() {
             }
           />
           <Route path="/dashboard" element={<DashboardPage />} />
+          <Route path="/logs" element={<LogsPage />} />
           <Route path="/warehouse" element={<WarehousePage />} />
           <Route path="/warehouse/racks/:rackCode" element={<RackPage />} />
           <Route
