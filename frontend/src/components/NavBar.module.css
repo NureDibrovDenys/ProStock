@@ -194,3 +194,13 @@
     display: none;
   }
 }
+
+.userInfo:hover .userName {
+  text-decoration: underline;
+}
+
+.profileActive,
+.profileActive:hover {
+  background: var(--color-primary-soft);
+  color: var(--color-text);
+}

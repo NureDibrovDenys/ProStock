@@ -222,6 +222,37 @@ export interface DashboardStats {
   recent_operations: Operation[];
 }
 
+// ── Звіт оборотності (ABC) ───────────────────────────────────────────────
+
+export interface AbcClassSummary {
+  abc_class: 'A' | 'B' | 'C';
+  products_count: number;
+  shipped_quantity: string;
+  share: string;
+}
+
+export interface AbcTurnoverItem {
+  product_id: number;
+  sku_code: string;
+  product_name: string;
+  unit_of_measure: string;
+  abc_class: 'A' | 'B' | 'C';
+  shipped_quantity: string;
+  share: string;
+  cumulative_share: string;
+}
+
+export interface AbcTurnoverReport {
+  warehouse_id: number;
+  period_days: number;
+  period_start: string;
+  generated_at: string;
+  total_shipped_quantity: string;
+  products_count: number;
+  classes: AbcClassSummary[];
+  items: AbcTurnoverItem[];
+}
+
 // ── Користувачі ───────────────────────────────────────────────────────────
 
 export interface User {
@@ -582,7 +613,8 @@ export type TaskStepStatus = 'pending' | 'completed' | 'canceled';
 
 export interface WarehouseTaskStep {
   step_id: number;
-  inbound_order_item_id: number;
+  inbound_order_item_id: number | null;
+  outbound_order_item_id: number | null;
   product_id: number;
   product_name: string;
   sku_code: string;
@@ -614,7 +646,8 @@ export interface WarehouseTaskAssignee {
 export interface WarehouseTask {
   task_id: number;
   warehouse_id: number;
-  inbound_order_id: number;
+  inbound_order_id: number | null;
+  outbound_order_id: number | null;
   invoice_number: string;
   task_type: 'putaway' | 'picking';
   task_status: TaskStatus;

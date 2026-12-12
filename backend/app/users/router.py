@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+from typing import Any
 
 from fastapi import (
     APIRouter,
@@ -8,17 +9,19 @@ from fastapi import (
     HTTPException,
     Query,
     status,
-    Path
+    Path,
+    Request,
 )
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import get_async_session
-from app.core.enums import RoleName, UserStatus
+from app.core.enums import RoleName, UserStatus, AuditEventType, AuditEntityType
 from app.core.rbac import USER_MANAGE_ROLES
 from app.core.serializers import serialize_user
 
 from app.users import crud
-from app.users.models import User
+from app.users.models import User, Role
 from app.users.schemas import (
     UserCreatePayload,
     UserListItem,
@@ -31,6 +34,8 @@ from app.utils.security import (
     get_current_admin_user,
     require_roles
 )
+
+from app.logs import crud as audit_crud
 
 router: APIRouter = APIRouter(
     prefix="/api/v1/users",
@@ -165,7 +170,8 @@ async def list_users(
 )
 async def create_user(
     payload: UserCreatePayload,
-    _: dict = Depends(get_current_admin_user),
+    request: Request,
+    current_user: dict = Depends(get_current_admin_user),
     session: AsyncSession = Depends(get_async_session),
 ) -> UserListItem:
     try:
@@ -178,6 +184,20 @@ async def create_user(
             role_name=payload.role,
             user_status=payload.status,
             warehouse_id=payload.warehouse_id
+        )
+        await audit_crud.create_audit_log(
+            session,
+            action=AuditEventType.USER_CREATED,
+            user_id=current_user["id"],
+            entity_type=AuditEntityType.USER,
+            entity_id=user.id,
+            details={
+                "user_email": user.email,
+                "role": user.role.name.value if user.role else None,
+                "warehouse_id": user.warehouse_id,
+            },
+            request=request,
+            commit=True,
         )
     except crud.EmailAlreadyExistsError as e:
         raise HTTPException(
@@ -229,20 +249,41 @@ async def create_user(
     } | COMMON_RESPONSES,
 )
 async def assign_manager_warehouse(
+    request: Request,
     user_id: int = Path(
-        ...,
-        gt=0,
+        ..., gt=0,
         description="Warehouse manager user ID",
     ),
     payload: WarehouseAssignmentPayload = ...,
-    _: dict = Depends(get_current_admin_user),
+    current_user: dict = Depends(get_current_admin_user),
     session: AsyncSession = Depends(get_async_session),
 ) -> UserListItem:
     try:
+        old_warehouse_id = await session.scalar(
+            select(User.warehouse_id).where(User.id == user_id)
+        )
         user: User = await crud.assign_warehouse(
             session,
             user_id=user_id,
             warehouse_id=payload.warehouse_id
+        )
+        await audit_crud.create_audit_log(
+            session,
+            action=AuditEventType.USER_UPDATED,
+            user_id=current_user["id"],
+            entity_type=AuditEntityType.USER,
+            entity_id=user.id,
+            details={
+                "user_email": user.email,
+                "changes": {
+                    "warehouse_id": {
+                        "before": old_warehouse_id,
+                        "after": user.warehouse_id,
+                    },
+                },
+            },
+            request=request,
+            commit=True,
         )
         # користувача не знайдено
     except crud.UserNotFoundError as e:
@@ -348,6 +389,7 @@ async def get_user(
     } | COMMON_RESPONSES | NOT_FOUND_RESPONSE,
 )
 async def update_user(
+    request: Request,
     user_id: int = Path(
         ...,
         gt=0,
@@ -368,6 +410,12 @@ async def update_user(
         RoleName.ADMIN.value
     }
     is_self: bool = current_user["id"] == user_id
+
+    if is_self and payload.password is not None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Use the change-password endpoint to change your own password",
+        )
 
     if not is_admin and not is_self:
         raise HTTPException(
@@ -440,6 +488,14 @@ async def update_user(
     )
 
     try:
+        before_state: dict[str, str | None | int] = {
+            "email": user.email,
+            "first_name": user.first_name,
+            "last_name": user.last_name,
+            "role": user.role.name.value if user.role else None,
+            "status": user.status.value,
+            "warehouse_id": user.warehouse_id,
+        }
         updated: User = await crud.update_user(
             session,
             user,
@@ -451,6 +507,44 @@ async def update_user(
             user_status=payload.status,
             warehouse_id=warehouse_sentinel,
         )
+        after_state: dict[str, str | None | int] = {
+            "email": updated.email,
+            "first_name": updated.first_name,
+            "last_name": updated.last_name,
+            "role": updated.role.name.value if updated.role else None,
+            "status": updated.status.value,
+            "warehouse_id": updated.warehouse_id,
+        }
+        
+        diff: dict[str, dict[str, Any]] = audit_crud.build_diff(before_state, after_state)
+        if diff:
+            await audit_crud.create_audit_log(
+                session,
+                action=AuditEventType.USER_UPDATED,
+                user_id=current_user["id"],
+                entity_type=AuditEntityType.USER,
+                entity_id=updated.id,
+                details={
+                    "user_email": updated.email,
+                    "changes": diff
+                },
+                request=request,
+                commit=True,
+            )
+        if payload.password is not None:
+            await audit_crud.create_audit_log(
+                session,
+                action=AuditEventType.PASSWORD_CHANGED,
+                user_id=current_user["id"],
+                entity_type=AuditEntityType.USER,
+                entity_id=updated.id,
+                details={
+                    "target_email": updated.email,
+                    "method": "admin_reset"
+                },
+                request=request,
+                commit=True,
+            )
     except crud.EmailAlreadyExistsError as e:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -495,6 +589,7 @@ async def update_user(
     } | COMMON_RESPONSES | NOT_FOUND_RESPONSE,
 )
 async def delete_user(
+    request: Request,
     user_id: int = Path(
         ...,
         gt=0,
@@ -541,7 +636,23 @@ async def delete_user(
         )
 
     try:
+        deleted_email: str = user.email
+        deleted_role: str | None = user.role.name.value if user.role else None
         await crud.delete_user(session, user_id)
+        
+        await audit_crud.create_audit_log(
+            session,
+            action=AuditEventType.USER_DELETED,
+            user_id=current_user["id"],
+            entity_type=AuditEntityType.USER,
+            entity_id=user_id,
+            details={
+                "user_email": deleted_email,
+                "role": deleted_role,
+            },
+            request=request,
+            commit=True,
+        )
     except crud.UserCannotBeDeletedError as e:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
