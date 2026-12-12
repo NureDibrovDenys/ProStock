@@ -13,18 +13,22 @@ const DEFAULT_MESSAGE =
  * Обмежує доступ до сторінки за правом ролі.
  * Ховає навігацію окремо (NavBar), а тут - захищає прямий перехід за URL.
  * Якщо передано кілька прав, достатньо будь-якого з них.
+ * `fallback` - власний екран відмови (за замовчуванням - загальний).
  */
 export function RequirePermission({
   permission,
+  fallback,
   children,
 }: {
   permission: Permission | Permission[];
+  fallback?: ReactNode;
   children: ReactNode;
 }) {
   const { can } = useAuth();
   const allowed = (Array.isArray(permission) ? permission : [permission]).some(can);
 
-  return allowed ? <>{children}</> : <AccessDenied />;
+  if (allowed) return <>{children}</>;
+  return fallback === undefined ? <AccessDenied /> : <>{fallback}</>;
 }
 
 /** Сторінки лише для root / administrator (окремого права для них бекенд не віддає). */
