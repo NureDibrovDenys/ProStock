@@ -1,14 +1,20 @@
 
 from __future__ import annotations
 
+from urllib import request
+
+from ecdsa.util import oid_ecMQV
+from fastapi import Request
+
 from decimal import Decimal
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.enums import LpnStatus, OrderStatus
+from app.core.enums import AuditEventType, AuditEntityType, LpnStatus, OrderStatus
 from app.orders.models import InboundOrder, OutboundOrder
 from app.stock import service as stock_service
+from app.logs.crud import create_audit_log
 
 class OrderCannotBePostedError(Exception):
     pass
@@ -68,6 +74,7 @@ async def post_inbound_order(
     order: InboundOrder,
     user_id: int,
     placements: list[stock_service.ShelfPlacement] | None = None,
+    request: Request | None = None,
 ) -> InboundOrder:
     """Проводить прихідну накладну: резервує місце на полицях і створює LPN.
 
@@ -96,6 +103,20 @@ async def post_inbound_order(
     await _create_lpn_containers(session, order, plan)
 
     order.order_status = OrderStatus.IN_PROGRESS
+    await create_audit_log(
+        session,
+        action=AuditEventType.ORDER_POSTED,
+        user_id=user_id,
+        entity_type=AuditEntityType.INBOUND_ORDER,
+        entity_id=order.id,
+        details={
+            "invoice_number": order.invoice_number,
+            "warehouse_id": order.warehouse_id,
+            "containers_count": len(plan),
+        },
+        request=request,
+        commit=False,
+    )
     await session.commit()
     return order
 
@@ -103,6 +124,9 @@ async def post_inbound_order(
 async def cancel_posted_inbound_order(
     session: AsyncSession,
     order: InboundOrder,
+    *,
+    user_id: int | None = None,
+    request: Request | None = None,
 ) -> InboundOrder:
     """Скасовує проведену, але ще не розміщену накладну.
 
@@ -169,6 +193,20 @@ async def cancel_posted_inbound_order(
             step.step_status = TaskStepStatus.CANCELED
 
     order.order_status = OrderStatus.CANCELED
+    await create_audit_log(
+        session,
+        action=AuditEventType.ORDER_CANCELLED,
+        user_id=user_id,
+        entity_type=AuditEntityType.INBOUND_ORDER,
+        entity_id=order.id,
+        details={
+            "invoice_number": order.invoice_number,
+            "warehouse_id": order.warehouse_id,
+            "canceled_containers": len(containers),
+        },
+        request=request,
+        commit=False,
+    )
     await session.commit()
     return order
 
@@ -176,6 +214,8 @@ async def post_outbound_order(
     session: AsyncSession,
     order: OutboundOrder,
     user_id: int,
+    *,
+    request: Request | None = None,
 ) -> OutboundOrder:
     
     status = await _lock_order_status(session, order.id, OutboundOrder)
@@ -197,5 +237,19 @@ async def post_outbound_order(
     )
 
     order.order_status = OrderStatus.COMPLETED
+    await create_audit_log(
+        session,
+        action=AuditEventType.ORDER_POSTED,
+        user_id=user_id,
+        entity_type=AuditEntityType.OUTBOUND_ORDER,
+        entity_id=order.id,
+        details={
+            "invoice_number": order.invoice_number,
+            "warehouse_id": order.warehouse_id,
+            "items_count": len(items),
+        },
+        request=request,
+        commit=False,
+    )
     await session.commit()
     return order
