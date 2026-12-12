@@ -276,7 +276,7 @@ async def list_stock_movements(
     if inbound_order_id is not None:
         conditions.append(InboundOrder.id == inbound_order_id)
     if invoice_number and invoice_number.strip():
-        conditions.append(StockMovement.lpn_container_id == lpn_container_id)
+        conditions.append(InboundOrder.invoice_number == invoice_number.strip())
     if lpn_qr and lpn_qr.strip():
         conditions.append(LpnContainer.qr == lpn_qr.strip())
     if shelf_id is not None:

@@ -51,7 +51,7 @@ class StockMovementLogRead(BaseModel):
     rack_code: str
     lpn_container_id: int | None = None
     lpn_qr: str | None = None
-    inbound_order_id: str | None = None
+    inbound_order_id: int | None = None
     invoice_number: str | None = None
     quantity: Decimal
     movement_type: StockMovementType
