@@ -592,8 +592,13 @@ function MovementLogView({ tabs }: { tabs: ReactNode }) {
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
   const [movementType, setMovementType] = useState<StockMovementType | ''>('');
-  const [sku, setSku] = useState('');
-  const debouncedSku = useDebouncedValue(sku.trim(), 350);
+  // Один рядок пошуку: «LPN-…» шукає контейнер, решта - SKU (бекенд порівнює точно)
+  const [term, setTerm] = useState('');
+  const [batch, setBatch] = useState('');
+  const [shelf, setShelf] = useState('');
+  const debouncedTerm = useDebouncedValue(term.trim(), 350);
+  const debouncedBatch = useDebouncedValue(batch.trim(), 350);
+  const debouncedShelf = useDebouncedValue(shelf.trim(), 350);
   const [page, setPage] = useState(1);
   const [exporting, setExporting] = useState(false);
 
@@ -604,11 +609,15 @@ function MovementLogView({ tabs }: { tabs: ReactNode }) {
       setPage(1);
     };
 
+  const isLpn = /^LPN-/i.test(debouncedTerm);
   const period = periodRange(preset, from, to);
   const filters: MovementFilters = {
     ...period,
     movement_type: movementType || undefined,
-    sku_code: debouncedSku || undefined,
+    sku_code: debouncedTerm && !isLpn ? debouncedTerm : undefined,
+    lpn_qr: isLpn ? debouncedTerm.toUpperCase() : undefined,
+    invoice_number: debouncedBatch || undefined,
+    shelf_code: debouncedShelf || undefined,
   };
 
   const listQuery = useQuery({
@@ -627,7 +636,14 @@ function MovementLogView({ tabs }: { tabs: ReactNode }) {
   const manualQuery = useQuery(countQuery('manual', { movement_type: 'manual' }));
 
   const data = listQuery.data;
-  const hasFilters = Boolean(sku.trim() || movementType || preset !== DEFAULT_PERIOD);
+  const hasFilters = Boolean(term.trim() || batch.trim() || shelf.trim() || movementType || preset !== DEFAULT_PERIOD);
+  const activeQuery = [
+    debouncedTerm && (isLpn ? `LPN «${debouncedTerm.toUpperCase()}»` : `SKU «${debouncedTerm}»`),
+    debouncedBatch && `партією «${debouncedBatch}»`,
+    debouncedShelf && `полицею «${debouncedShelf}»`,
+  ]
+    .filter(Boolean)
+    .join(', ');
   const periodText = periodCaption(preset, from, to);
   const count = (query: { data?: LogPage<unknown> }) => (query.data ? formatNumber(query.data.total) : '—');
 
@@ -636,7 +652,9 @@ function MovementLogView({ tabs }: { tabs: ReactNode }) {
     setFrom('');
     setTo('');
     setMovementType('');
-    setSku('');
+    setTerm('');
+    setBatch('');
+    setShelf('');
     setPage(1);
   };
 
@@ -646,19 +664,33 @@ function MovementLogView({ tabs }: { tabs: ReactNode }) {
       const { items, total } = await fetchAllPages(getStockMovements, filters);
       downloadCsv(
         csvFilename('stock_movements'),
-        ['Час (Київ)', 'Тип руху', 'SKU', 'Товар', 'Стелаж', 'Полиця', 'Кількість', 'Накладна (id)', 'Виконавець'],
+        [
+          'Час (Київ)',
+          'Тип руху',
+          'SKU',
+          'Товар',
+          'Партія',
+          'LPN',
+          'Стелаж',
+          'Полиця',
+          'Кількість',
+          'Накладна (id)',
+          'Виконавець',
+        ],
         items.map((row) => [
           kyivDateTime(row.created_at),
           movementLabel(row.movement_type),
           row.sku_code,
           row.product_name,
+          row.invoice_number ?? '',
+          row.lpn_qr ?? '',
           row.rack_code,
           row.shelf_code,
           row.quantity,
           row.order_id,
           row.user_full_name ?? row.user_email ?? '',
         ]),
-        [6, 7],
+        [8, 9],
       );
       if (items.length < total)
         toast.info(`Експортовано перші ${formatNumber(items.length)} з ${formatNumber(total)} рухів`);
@@ -703,13 +735,33 @@ function MovementLogView({ tabs }: { tabs: ReactNode }) {
           <input
             type="search"
             className={styles.searchInput}
-            placeholder="SKU товару (точний збіг)"
-            value={sku}
+            placeholder="SKU або LPN (точно)"
+            value={term}
             maxLength={SEARCH_MAX}
-            onChange={(event) => update(setSku)(event.target.value)}
-            aria-label="SKU товару, точний збіг"
+            onChange={(event) => update(setTerm)(event.target.value)}
+            aria-label="SKU товару або LPN контейнера, точний збіг"
           />
         </div>
+
+        <input
+          type="search"
+          className={styles.textFilter}
+          placeholder="Партія"
+          value={batch}
+          maxLength={50}
+          onChange={(event) => update(setBatch)(event.target.value)}
+          aria-label="Партія: точний номер прихідної накладної"
+        />
+
+        <input
+          type="search"
+          className={styles.textFilter}
+          placeholder="Полиця (код)"
+          value={shelf}
+          maxLength={50}
+          onChange={(event) => update(setShelf)(event.target.value)}
+          aria-label="Полиця: точний код"
+        />
 
         <select
           className={styles.filterSelect}
@@ -753,7 +805,7 @@ function MovementLogView({ tabs }: { tabs: ReactNode }) {
             title="Нічого не знайдено"
             text={
               hasFilters
-                ? `${debouncedSku ? `За SKU «${debouncedSku}»` : 'За обраними фільтрами'} немає рухів товарів за обраний період. Перевірте SKU або скиньте фільтри.`
+                ? `${activeQuery ? `За ${activeQuery}` : 'За обраними фільтрами'} немає рухів товарів за обраний період. Перевірте значення (пошук точний) або скиньте фільтри.`
                 : 'Рухи зʼявляться, щойно товар розмістять на полицях або відберуть під накладну.'
             }
             onReset={hasFilters ? resetFilters : undefined}
@@ -769,6 +821,8 @@ function MovementLogView({ tabs }: { tabs: ReactNode }) {
                     <th scope="col">Час</th>
                     <th scope="col">Тип руху</th>
                     <th scope="col">Товар</th>
+                    <th scope="col">Партія</th>
+                    <th scope="col">LPN</th>
                     <th scope="col">Полиця</th>
                     <th scope="col" className={styles.num}>
                       К-сть
@@ -792,6 +846,34 @@ function MovementLogView({ tabs }: { tabs: ReactNode }) {
                         <td>
                           <span className={styles.productName}>{row.product_name}</span>
                           <span className={styles.sku}>{row.sku_code}</span>
+                        </td>
+                        <td className={styles.shelf}>
+                          {row.invoice_number ? (
+                            <button
+                              type="button"
+                              className={styles.filterLink}
+                              onClick={() => update(setBatch)(row.invoice_number ?? '')}
+                              title="Показати рухи цієї партії"
+                            >
+                              {row.invoice_number}
+                            </button>
+                          ) : (
+                            '—'
+                          )}
+                        </td>
+                        <td className={styles.shelf}>
+                          {row.lpn_qr ? (
+                            <button
+                              type="button"
+                              className={styles.filterLink}
+                              onClick={() => update(setTerm)(row.lpn_qr ?? '')}
+                              title="Показати історію цього LPN"
+                            >
+                              {row.lpn_qr}
+                            </button>
+                          ) : (
+                            '—'
+                          )}
                         </td>
                         <td className={styles.shelf}>{shelfLocation(row.rack_code, row.shelf_code)}</td>
                         <td

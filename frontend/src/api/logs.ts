@@ -19,10 +19,26 @@ export type AuditEventType =
   | 'products_imported'
   | 'order_posted'
   | 'order_cancelled'
-  | 'task_step_completed';
+  | 'task_step_completed'
+  // Події складу й залишків (backend feature/logs-api); до злиття бекенду не приходять
+  | 'warehouse_created'
+  | 'warehouse_updated'
+  | 'warehouse_deleted'
+  | 'topology_updated'
+  | 'task_created'
+  | 'stock_adjusted';
 
 export type AuditEntityType =
-  'user' | 'product' | 'inbound_order' | 'outbound_order' | 'warehouse_task' | 'warehouse_task_step';
+  | 'user'
+  | 'product'
+  | 'inbound_order'
+  | 'outbound_order'
+  | 'warehouse_task'
+  | 'warehouse_task_step'
+  | 'warehouse'
+  | 'rack'
+  | 'shelf'
+  | 'stock_item';
 
 export type StockMovementType = 'inbound_order' | 'outbound_order' | 'manual';
 
@@ -54,6 +70,14 @@ export interface StockMovementRow {
   shelf_id: number;
   shelf_code: string;
   rack_code: string;
+  /**
+   * LPN і партія (номер прихідної накладної) руху. Бекенд віддає їх після злиття
+   * feature/logs-api; до того полів немає - тому необовʼязкові.
+   */
+  lpn_container_id?: number | null;
+  lpn_qr?: string | null;
+  inbound_order_id?: number | null;
+  invoice_number?: string | null;
   /** Decimal приходить рядком, напр. "12.000". */
   quantity: string;
   movement_type: StockMovementType;
@@ -94,7 +118,15 @@ export interface MovementFilters {
   product_id?: number;
   /** Точний збіг SKU. */
   sku_code?: string;
+  /** Партія: id або точний номер прихідної накладної. */
+  inbound_order_id?: number;
+  invoice_number?: string;
+  /** LPN: id або точний QR («LPN-0000025»). */
+  lpn_container_id?: number;
+  lpn_qr?: string;
   shelf_id?: number;
+  /** Точний код полиці. */
+  shelf_code?: string;
   order_id?: number;
   user_id?: number;
   movement_type?: StockMovementType;
@@ -124,6 +156,12 @@ export const AUDIT_EVENT_LABELS: Record<AuditEventType, string> = {
   order_posted: 'Проведення накладної',
   order_cancelled: 'Скасування накладної',
   task_step_completed: 'Крок завдання',
+  warehouse_created: 'Новий склад',
+  warehouse_updated: 'Зміна складу',
+  warehouse_deleted: 'Видалення складу',
+  topology_updated: 'Зміна карти складу',
+  task_created: 'Нове завдання',
+  stock_adjusted: 'Корекція залишку',
 };
 
 export const AUDIT_ENTITY_LABELS: Record<AuditEntityType, string> = {
@@ -133,6 +171,10 @@ export const AUDIT_ENTITY_LABELS: Record<AuditEntityType, string> = {
   outbound_order: 'Вихідна накладна',
   warehouse_task: 'Завдання',
   warehouse_task_step: 'Крок завдання',
+  warehouse: 'Склад',
+  rack: 'Стелаж',
+  shelf: 'Полиця',
+  stock_item: 'Позиція залишку',
 };
 
 export const MOVEMENT_TYPE_LABELS: Record<StockMovementType, string> = {

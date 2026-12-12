@@ -2,12 +2,15 @@ import {
   ArrowDown,
   ArrowUp,
   Check,
+  ClipboardList,
   KeyRound,
   ListChecks,
   Lock,
   LogIn,
+  Map as MapIcon,
   Pencil,
   Plus,
+  Scale,
   Trash2,
   TriangleAlert,
   Upload,
@@ -34,6 +37,12 @@ const EVENT_ICONS: Record<AuditEventType, LucideIcon> = {
   order_posted: Check,
   order_cancelled: X,
   task_step_completed: ListChecks,
+  warehouse_created: Plus,
+  warehouse_updated: Pencil,
+  warehouse_deleted: Trash2,
+  topology_updated: MapIcon,
+  task_created: ClipboardList,
+  stock_adjusted: Scale,
 };
 
 const MOVEMENT_ICONS: Record<StockMovementType, LucideIcon> = {
