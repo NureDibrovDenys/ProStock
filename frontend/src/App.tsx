@@ -4,7 +4,7 @@ import { RequireAdmin, RequirePermission, RequireRole } from './auth/RequirePerm
 import { AppLayout } from './components/AppLayout';
 import { CounterpartyFormPage } from './pages/CounterpartyFormPage';
 import { DashboardPage } from './pages/DashboardPage';
-import { LogsPage } from './pages/LogsPage';
+import { LogsAccessDenied, LogsPage } from './pages/LogsPage';
 import { DirectoriesPage } from './pages/DirectoriesPage';
 import { EmployeesPage } from './pages/EmployeesPage';
 import { InboundOrderFormPage } from './pages/InboundOrderFormPage';
@@ -132,7 +132,14 @@ export function App() {
             }
           />
           <Route path="/dashboard" element={<DashboardPage />} />
-          <Route path="/logs" element={<LogsPage />} />
+          <Route
+            path="/logs"
+            element={
+              <RequirePermission permission="audit_log_read" fallback={<LogsAccessDenied />}>
+                <LogsPage />
+              </RequirePermission>
+            }
+          />
           <Route path="/warehouse" element={<WarehousePage />} />
           <Route path="/warehouse/racks/:rackCode" element={<RackPage />} />
           <Route

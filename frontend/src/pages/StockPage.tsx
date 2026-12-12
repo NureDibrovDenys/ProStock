@@ -438,7 +438,7 @@ export function StockAccessDenied() {
   const warehouseName = useWarehouseName();
   const user = session?.user;
   const role = user ? (ROLE_LABELS[user.role] ?? user.role).toLowerCase() : null;
-  const who = role && user?.warehouse_id != null ? ` Ви увійшли як ${role} складу ${warehouseName}.` : '';
+  const who = role && user?.warehouse_id != null ? ` Ви увійшли як ${role} (склад «${warehouseName}»).` : '';
 
   return (
     <AccessDenied

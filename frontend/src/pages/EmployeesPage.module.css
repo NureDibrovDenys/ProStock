@@ -126,8 +126,15 @@
 }
 
 .filters {
-  max-width: 320px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
   margin-bottom: 20px;
+}
+
+.filterField {
+  flex: 0 1 320px;
+  min-width: 220px;
 }
 
 .warehouse {

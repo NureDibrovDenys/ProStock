@@ -1,5 +1,6 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { ApiError } from '../api/client';
 import type { User, UserStatus } from '../api/types';
 import { ROLE_LABELS, getStorekeepers, getUsers, updateUser } from '../api/users';
@@ -7,7 +8,9 @@ import { Button } from '../components/Button';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { Avatar, ErrorState, LoadingState, PageHeader, UserStatusBadge } from '../components/ui';
 import { useAuth } from '../auth/AuthContext';
+import { Input } from '../components/Input';
 import { Select } from '../components/Select';
+import { useDebouncedValue } from '../hooks/useDebouncedValue';
 import { selectWarehouse, useCurrentWarehouse, useWarehouses } from '../hooks/useCurrentWarehouse';
 
 import styles from './EmployeesPage.module.css';
@@ -26,7 +29,14 @@ export function EmployeesPage() {
    * перемикає поточний. «Усі склади» - окремий режим, що не змінює поточний склад.
    */
   const currentWarehouseId = useCurrentWarehouse();
-  const [showAllWarehouses, setShowAllWarehouses] = useState(false);
+
+  // ?search=email - перехід «Відкрити обʼєкт» із журналу. Людина може бути на іншому складі,
+  // тому з пошуком за посиланням одразу показуємо всі склади.
+  const [searchParams] = useSearchParams();
+  const initialSearch = searchParams.get('search') ?? '';
+  const [search, setSearch] = useState(initialSearch);
+  const debouncedSearch = useDebouncedValue(search.trim(), 350);
+  const [showAllWarehouses, setShowAllWarehouses] = useState(initialSearch !== '');
   const warehouseFilter = showAllWarehouses || currentWarehouseId === null ? '' : String(currentWarehouseId);
   const warehousesQuery = useWarehouses(!isManagerMode);
   const warehouses = warehousesQuery.data ?? [];
@@ -34,11 +44,16 @@ export function EmployeesPage() {
   const [assignmentUser, setAssignmentUser] = useState<User | null>(null);
 
   const query = useQuery({
-    queryKey: ['users', isManagerMode ? 'storekeepers' : warehouseFilter],
+    queryKey: ['users', isManagerMode ? 'storekeepers' : warehouseFilter, debouncedSearch],
     queryFn: () =>
       isManagerMode
-        ? getStorekeepers({ page_size: 100 })
-        : getUsers({ page_size: 100, warehouse_id: warehouseFilter === '' ? undefined : Number(warehouseFilter) }),
+        ? getStorekeepers({ page_size: 100, search: debouncedSearch || undefined })
+        : getUsers({
+            page_size: 100,
+            search: debouncedSearch || undefined,
+            warehouse_id: warehouseFilter === '' ? undefined : Number(warehouseFilter),
+          }),
+    placeholderData: keepPreviousData,
   });
   const users = query.data?.items ?? [];
   const active = users.filter((u) => u.status === 'active');
@@ -60,9 +75,19 @@ export function EmployeesPage() {
         actions={<Button to="/employees/new">{isManagerMode ? '+ Додати комірника' : '+ Додати співробітника'}</Button>}
       />
       
-      {!isManagerMode && (
-        <div className={styles.filters}>
+      <div className={styles.filters}>
+        <Input
+          type="search"
+          label="Пошук"
+          placeholder="Імʼя, прізвище або email"
+          value={search}
+          maxLength={100}
+          onChange={(event) => setSearch(event.target.value)}
+          className={styles.filterField}
+        />
+        {!isManagerMode && (
           <Select
+            className={styles.filterField}
             label="Фільтр за складом"
             value={warehouseFilter}
             onChange={(event) => {
@@ -82,8 +107,8 @@ export function EmployeesPage() {
               </option>
             ))}
           </Select>
-        </div>
-      )}
+        )}
+      </div>
       {!isManagerMode && warehousesQuery.isPending && (
         <LoadingState label="Завантаження складів..." />
       )}
@@ -117,7 +142,13 @@ export function EmployeesPage() {
           <section className={styles.all}>
             <h2 className={styles.allTitle}>Усі співробітники</h2>
             {users.length === 0 ? (
-              <p className={styles.muted}>{warehouseFilter === '' ? 'Співробітників ще немає - додайте першого.' : 'На цьому складі немає співробітників.'}</p>
+              <p className={styles.muted}>
+                {debouncedSearch
+                  ? `За запитом «${debouncedSearch}» нікого не знайдено${warehouseFilter === '' ? '' : ' на цьому складі'}.`
+                  : warehouseFilter === ''
+                    ? 'Співробітників ще немає - додайте першого.'
+                    : 'На цьому складі немає співробітників.'}
+              </p>
             ) : (
               <ul className={styles.rows}>
                 {users.map((u) => (

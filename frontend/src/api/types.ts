@@ -580,7 +580,9 @@ export type Permission =
   /** Адміністратор і менеджер складу: прихідні та вихідні накладні. */
   | 'orders_manage'
   /** Адміністратор і менеджер складу: створення / редагування / видалення полиць. */
-  | 'shelves_manage';
+  | 'shelves_manage'
+  /** Root і адміністратор: системний журнал і історія руху товарів. */
+  | 'audit_log_read';
 
 export interface AuthUser {
   user_id: number;
