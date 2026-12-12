@@ -157,7 +157,7 @@ class StockMovement(Base):
     lpn_container_id: Mapped[int | None] = mapped_column(
         "lpn_container_id",
         BigInteger,
-        ForeignKey("lpn_container.lpn_container_id", ondelete="SET NULL"),
+        ForeignKey("lpn_container.lpn_container_id", ondelete="RESTRICT"),
         nullable=True,
         index=True,
     )
