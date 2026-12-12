@@ -1,6 +1,6 @@
 import { Navigate, Route, Routes } from 'react-router-dom';
 import { RequireAuth } from './auth/RequireAuth';
-import { RequireAdmin, RequirePermission } from './auth/RequirePermission';
+import { RequireAdmin, RequirePermission, RequireRole } from './auth/RequirePermission';
 import { AppLayout } from './components/AppLayout';
 import { CounterpartyFormPage } from './pages/CounterpartyFormPage';
 import { DashboardPage } from './pages/DashboardPage';
@@ -15,9 +15,11 @@ import { OrdersPage } from './pages/OrdersPage';
 import { OutboundOrderFormPage } from './pages/OutboundOrderFormPage';
 import { ProductsPage } from './pages/ProductsPage';
 import { RackPage } from './pages/RackPage';
+import { StockAccessDenied, StockPage } from './pages/StockPage';
 import { WarehousePage } from './pages/WarehousePage';
 import { WarehousesPage } from './pages/WarehousesPage';
 import { AUTH_ENABLED } from './config';
+import { STOCK_ROLES } from './api/users';
 import { ProfilePage } from './pages/ProfilePage';
 
 export function App() {
@@ -133,6 +135,14 @@ export function App() {
           <Route path="/logs" element={<LogsPage />} />
           <Route path="/warehouse" element={<WarehousePage />} />
           <Route path="/warehouse/racks/:rackCode" element={<RackPage />} />
+          <Route
+            path="/stock"
+            element={
+              <RequireRole roles={STOCK_ROLES} fallback={<StockAccessDenied />}>
+                <StockPage />
+              </RequireRole>
+            }
+          />
           <Route
             path="/warehouses"
             element={

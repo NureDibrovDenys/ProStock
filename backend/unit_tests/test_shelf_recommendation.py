@@ -553,7 +553,10 @@ async def test_package_types_are_planned_separately(monkeypatch):
 @pytest.mark.asyncio
 async def test_existing_stock_item_is_incremented_not_duplicated(monkeypatch):
     product = create_product(weight="1")
-    existing = SimpleNamespace(shelf_id=1, product_id=1, package_type="box", quantity=Decimal("4"))
+    # Залишок без LPN (внесений до появи контейнерів) - лише такі доповнюються, а не дублюються
+    existing = SimpleNamespace(
+        shelf_id=1, product_id=1, package_type="box", quantity=Decimal("4"), lpn_container_id=None
+    )
 
     _, plan, _, new_items = await run_placement(
         monkeypatch, [create_shelf(1)], [product], [(1, Decimal("3"), "box")],

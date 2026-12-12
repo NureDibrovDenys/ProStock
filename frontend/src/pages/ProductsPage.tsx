@@ -17,6 +17,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { ApiError } from '../api/client';
 import { deleteProduct, exportProducts, getCategories, getProducts } from '../api/products';
 import type { ImportReport, Product, ProductSortField, UnitOfMeasure } from '../api/types';
@@ -65,7 +66,9 @@ export function ProductsPage() {
   const { can } = useAuth();
   const queryClient = useQueryClient();
 
-  const [search, setSearch] = useState('');
+  // ?search=SKU - перехід «Відкрити картку товару» зі сторінки залишків
+  const [searchParams] = useSearchParams();
+  const [search, setSearch] = useState(() => searchParams.get('search') ?? '');
   const debouncedSearch = useDebouncedValue(search, 350);
   const [categoryId, setCategoryId] = useState<string>('');
   const [unit, setUnit] = useState<UnitOfMeasure | ''>('');

@@ -1,7 +1,7 @@
-import { Building2, BookOpen, FileText, LogOut, Package, Users, Warehouse, UserRound, } from 'lucide-react';
+import { Boxes, Building2, BookOpen, FileText, LogOut, Package, Users, Warehouse, UserRound } from 'lucide-react';
 import { NavLink, useNavigate } from 'react-router-dom';
-import type { Permission } from '../api/types';
-import { ROLE_LABELS, isAdminRole } from '../api/users';
+import type { Permission, RoleName } from '../api/types';
+import { ROLE_LABELS, STOCK_ROLES, isAdminRole } from '../api/users';
 import { useAuth } from '../auth/AuthContext';
 import { cx } from '../lib/cx';
 import { CurrentWarehouseSelect } from './CurrentWarehouseSelect';
@@ -10,14 +10,23 @@ import styles from './NavBar.module.css';
 /**
  * Вкладка видима, якщо є хоча б одне з прав (null - для всіх).
  * adminOnly - лише root / administrator (окремого права на склади бекенд не віддає).
+ * roles - лише перелічені ролі (для розділів без окремого права).
  */
-type Tab = { to: string; label: string; end: boolean; permission: Permission[] | null; adminOnly?: boolean };
+type Tab = {
+  to: string;
+  label: string;
+  end: boolean;
+  permission: Permission[] | null;
+  adminOnly?: boolean;
+  roles?: RoleName[];
+};
 
 const TABS: Tab[] = [
   { to: '/products', label: 'Товари', end: false, permission: ['products_read'] },
   // Адміністратор бачить усіх співробітників, менеджер складу - комірників свого складу
   { to: '/employees', label: 'Співробітники', end: false, permission: ['users_manage', 'storekeepers_manage'] },
   { to: '/warehouse', label: 'Склад', end: false, permission: null },
+  { to: '/stock', label: 'Залишки', end: false, permission: null, roles: STOCK_ROLES },
   { to: '/warehouses', label: 'Склади', end: true, permission: null, adminOnly: true },
   { to: '/directories', label: 'Довідники', end: false, permission: ['directories_manage'] },
   { to: '/orders', label: 'Накладні', end: false, permission: ['orders_manage'] },
@@ -36,7 +45,10 @@ export function NavBar() {
   const user = session?.user;
   const isAdmin = isAdminRole(user?.role);
   const visibleTabs = TABS.filter(
-    (tab) => (!tab.adminOnly || isAdmin) && (!tab.permission || tab.permission.some(can)),
+    (tab) =>
+      (!tab.adminOnly || isAdmin) &&
+      (!tab.roles || (user !== undefined && tab.roles.some((role) => role === user.role))) &&
+      (!tab.permission || tab.permission.some(can)),
   );
 
   return (
@@ -55,6 +67,7 @@ export function NavBar() {
           >
             {tab.to === '/employees' && <Users size={16} aria-hidden />}
             {tab.to === '/warehouse' && <Warehouse size={16} aria-hidden />}
+            {tab.to === '/stock' && <Boxes size={16} aria-hidden />}
             {tab.to === '/products' && <Package size={16} aria-hidden />}
             {tab.to === '/warehouses' && <Building2 size={16} aria-hidden />}
             {tab.to === '/directories' && <BookOpen size={16} aria-hidden />}

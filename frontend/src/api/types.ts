@@ -697,3 +697,95 @@ export interface LpnContainer {
   status: LpnStatus;
   created_at: string;
 }
+
+// ── Залишки товарів (контракт - API.md, розділ «Залишки товарів») ─────────
+
+/** out_of_stock - доступно <= 0; low - доступно менше мінімального залишку; in_stock - решта. */
+export type StockAvailability = 'in_stock' | 'low' | 'out_of_stock';
+
+/** Партія - прихідна накладна, з якою товар надійшов (через LPN). */
+export interface StockBatchRef {
+  inbound_order_id: number;
+  invoice_number: string;
+}
+
+/** Рядок таблиці залишків: один товар на складі. Кількості - рядки-decimal. */
+export interface StockItem {
+  product_id: number;
+  sku_code: string;
+  product_name: string;
+  category_id: number | null;
+  category_name: string | null;
+  unit_of_measure: UnitOfMeasure;
+  batches: StockBatchRef[];
+  /** Коди полиць, де товар лежить зараз. */
+  shelves: string[];
+  on_hand: string;
+  reserved: string;
+  available: string;
+  min_stock_level: string | null;
+  /** Доступно менше мінімального залишку - рядок підсвічується. */
+  below_min: boolean;
+  updated_at: string | null;
+}
+
+/** Підсумки по всьому складу без урахування фільтрів. */
+export interface StockSummary {
+  positions: number;
+  batches: number;
+  on_hand: string;
+  reserved: string;
+  available: string;
+  below_min: number;
+}
+
+export interface StockList {
+  items: StockItem[];
+  total: number;
+  page: number;
+  page_size: number;
+  pages: number;
+  summary: StockSummary;
+}
+
+export interface StockQuery {
+  warehouse_id?: number;
+  search?: string;
+  /** Партія - ID прихідної накладної. */
+  inbound_order_id?: number;
+  category_id?: number;
+  availability?: StockAvailability;
+  page?: number;
+  page_size?: number;
+}
+
+export interface StockPlacement {
+  stock_item_id: number;
+  inbound_order_id: number | null;
+  /** Номер прихідної накладної; null - залишок, внесений до появи LPN. */
+  batch: string | null;
+  shelf_id: number;
+  shelf_code: string;
+  rack_code: string;
+  lpn: string | null;
+  on_hand: string;
+  reserved: string;
+  available: string;
+}
+
+export interface StockReservation {
+  outbound_order_id: number;
+  invoice_number: string;
+  quantity: string;
+}
+
+export interface StockItemDetails extends StockItem {
+  placements: StockPlacement[];
+  reservations: StockReservation[];
+}
+
+export interface StockBatch extends StockBatchRef {
+  /** Номер накладної унікальний лише в межах постачальника - назва допомагає розрізнити. */
+  supplier_name: string | null;
+  received_at: string | null;
+}

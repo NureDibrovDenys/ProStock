@@ -1,0 +1,25 @@
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border-radius: var(--radius-pill);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.in_stock {
+  background: var(--color-success-bg);
+  color: var(--color-success-text);
+}
+
+.low {
+  background: var(--color-warning-bg);
+  color: var(--color-warning-text);
+}
+
+.out_of_stock {
+  background: var(--color-neutral-bg);
+  color: var(--color-muted);
+}
