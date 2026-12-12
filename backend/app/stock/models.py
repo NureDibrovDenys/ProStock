@@ -154,6 +154,13 @@ class StockMovement(Base):
         nullable=False,
         index=True,
     )
+    lpn_container_id: Mapped[int | None] = mapped_column(
+        "lpn_container_id",
+        BigInteger,
+        ForeignKey("lpn_container.lpn_container_id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
     quantity: Mapped[Decimal] = mapped_column(
         "quantity",
         Numeric(12, 3),
@@ -183,15 +190,36 @@ class StockMovement(Base):
     )
 
     product = relationship("Product", lazy="selectin")
+    lpn_container: Mapped[LpnContainer | None] = relationship(
+        "LpnContainer",
+        lazy="selectin",
+    )
 
     __table_args__ = (
         CheckConstraint("quantity <> 0", name="check_stock_movement_quantity_not_zero"),
+        Index(
+            "idx_stock_movement_created_at",
+            created_at.desc(),
+        ),
+        Index(
+            "idx_stock_movement_product_created",
+            "product_id",
+            created_at.desc(),
+        ),
+        Index(
+            "idx_stock_movement_shelf_created",
+            "shelf_id",
+            created_at.desc(),
+        ),
     )
 
     def __repr__(self) -> str:
         return (
-            f"StockMovement(id={self.id!r}, product_id={self.product_id!r}, "
-            f"quantity={self.quantity!r}, type={self.movement_type!r})"
+            f"StockMovement(id={self.id!r},"
+            f"product_id={self.product_id!r}, "
+            f"lpn_container_id={self.lpn_container_id!r}, "
+            f"quantity={self.quantity!r},"
+            f"type={self.movement_type!r})"
         )
 
 
