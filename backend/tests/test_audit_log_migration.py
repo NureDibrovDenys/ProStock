@@ -105,7 +105,9 @@ def test_migration_history_has_single_head_and_expected_parent():
     script = ScriptDirectory.from_config(Config(str(BACKEND_DIR / "alembic.ini")))
 
     heads = script.get_heads()
-    assert heads == [REVISION], f"очікувалась одна голова {REVISION}, отримано {heads}"
+    assert len(heads) == 1, f"очікувалась одна голова, отримано {heads}"
+    ancestors = {rev.revision for rev in script.iterate_revisions(heads[0], "base")}
+    assert REVISION in ancestors, f"{REVISION} не входить в історію голови {heads[0]}"
     assert script.get_revision(REVISION).down_revision == PARENT_REVISION
 
 
@@ -198,4 +200,5 @@ async def test_upgrade_is_idempotent_at_head(migrated_db):
     again = alembic("upgrade", "head")
 
     assert again.returncode == 0, again.stderr[-2000:]
-    assert alembic("current").stdout.count(REVISION) == 1
+    head = ScriptDirectory.from_config(Config(str(BACKEND_DIR / "alembic.ini"))).get_current_head()
+    assert alembic("current").stdout.count(head) == 1

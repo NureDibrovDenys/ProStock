@@ -22,6 +22,7 @@ from app.orders.router import (
 )
 from app.tasks.router import tasks_router
 from app.stock.router import stock_items_router
+from app.logs.router import router as logs_router
 from app.reports.router import router as reports_router
 
 logging.basicConfig(
@@ -73,6 +74,7 @@ app.include_router(orders_router)
 app.include_router(stock_router)
 app.include_router(stock_items_router)
 app.include_router(tasks_router)
+app.include_router(logs_router)
 app.include_router(reports_router)
 
 @app.get("/")
