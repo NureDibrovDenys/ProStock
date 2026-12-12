@@ -819,6 +819,7 @@ def _put_on_shelf(
             product_id=product_id,
             shelf_id=shelf_id,
             warehouse_id=warehouse_id,
+            lpn_container_id=lpn_container_id,
             quantity=quantity,
             movement_type=StockMovementType.INBOUND_ORDER,
             order_id=order_id,
@@ -979,6 +980,7 @@ async def remove_outgoing(
                     product_id=product_id,
                     shelf_id=stock_item.shelf_id,
                     warehouse_id=warehouse_id,
+                    lpn_container_id=stock_item.lpn_container_id,
                     quantity=-take,
                     movement_type=StockMovementType.OUTBOUND_ORDER,
                     order_id=order_id,
@@ -1060,6 +1062,7 @@ async def pick_from_shelf(
     package_type: str,
     shelf_id: int,
     quantity: Decimal,
+    lpn_container_id: int | None = None,
     user_id: int | None = None,
     order_id: int | None = None,
 ) -> Decimal:
@@ -1070,14 +1073,20 @@ async def pick_from_shelf(
     """
 
     requested: Decimal = Decimal(str(quantity))
+    conditions = [
+        StockItem.warehouse_id == warehouse_id,
+        StockItem.product_id == product_id,
+        StockItem.package_type == package_type,
+        StockItem.shelf_id == shelf_id,
+    ]
+    if lpn_container_id is not None:
+        conditions.append(StockItem.lpn_container_id == lpn_container_id)
+    
     stock_item: StockItem | None = await session.scalar(
         select(StockItem)
-        .where(
-            StockItem.warehouse_id == warehouse_id,
-            StockItem.product_id == product_id,
-            StockItem.package_type == package_type,
-            StockItem.shelf_id == shelf_id,
-        )
+        .where(*conditions)
+        .order_by(StockItem.created_at, StockItem.id)
+        .limit(1)
         .with_for_update()
         .execution_options(populate_existing=True)
     )
@@ -1107,6 +1116,7 @@ async def pick_from_shelf(
             product_id=product_id,
             shelf_id=shelf_id,
             warehouse_id=warehouse_id,
+            lpn_container_id=stock_item.lpn_container_id,
             quantity=-requested,
             movement_type=StockMovementType.OUTBOUND_ORDER,
             order_id=order_id,
