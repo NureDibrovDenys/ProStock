@@ -90,15 +90,62 @@ async def list_audit_logs(
     summary="Detailed log of products and batch movements",
 )
 async def list_stock_movements(
-    date_from: datetime | None = Query(None),
-    date_to: datetime | None = Query(None),
-    warehouse_id: int | None = Query(None, gt=0),
-    product_id: int | None = Query(None, gt=0),
-    sku_code: str | None = Query(None, min_length=1, max_length=100),
-    shelf_id: int | None = Query(None, gt=0),
-    order_id: int | None = Query(None, gt=0),
-    user_id: int | None = Query(None, gt=0),
-    movement_type: StockMovementType | None = Query(None),
+    date_from: datetime | None = Query(
+        None,
+        description="Start of period (ISO 8601)",
+    ),
+    date_to: datetime | None = Query(
+        None,
+        description="End of period (ISO 8601)",
+    ),
+    warehouse_id: int | None = Query(
+        None, gt=0,
+        description="Warehouse ID",
+    ),
+    product_id: int | None = Query(
+        None, gt=0,
+        description="Product ID",
+    ),
+    sku_code: str | None = Query(
+        None, min_length=1, max_length=100,
+        description="Product SKU code",
+    ),
+    inbound_order_id: int | None = Query(
+        None, gt=0,
+        description="Inbound order (batch) ID",
+    ),
+    invoice_number: str | None = Query(
+        None, min_length=1, max_length=50,
+        description="Inbound invoice (batch) number",
+    ),
+    lpn_container_id: int | None = Query(
+        None, gt=0,
+        description="LPN container ID",
+    ),
+    lpn_qr: str | None = Query(
+        None, min_length=1, max_length=255,
+        description="LPN QR code (e.g. LPN-0000025)",
+    ),
+    shelf_id: int | None = Query(
+        None, gt=0,
+        description="Shelf ID",
+    ),
+    shelf_code: str | None = Query(
+        None, min_length=1, max_length=50,
+        description="Shelf code",
+    ),
+    order_id: int | None = Query(
+        None, gt=0,
+        description="Related inbound/outbound order ID",
+    ),
+    user_id: int | None = Query(
+        None, gt=0,
+        description="Performer user ID",
+    ),
+    movement_type: StockMovementType | None = Query(
+        None,
+        description="Stock movement type",
+    ),
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     session: AsyncSession = Depends(get_async_session),
@@ -110,7 +157,12 @@ async def list_stock_movements(
         warehouse_id=warehouse_id,
         product_id=product_id,
         sku_code=sku_code,
+        inbound_order_id=inbound_order_id,
+        invoice_number=invoice_number,
+        lpn_container_id=lpn_container_id,
+        lpn_qr=lpn_qr,
         shelf_id=shelf_id,
+        shelf_code=shelf_code,
         order_id=order_id,
         user_id=user_id,
         movement_type=movement_type,

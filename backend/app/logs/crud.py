@@ -12,8 +12,9 @@ from sqlalchemy.orm import selectinload
 from app.core.enums import AuditEventType, AuditEntityType, StockMovementType
 from app.logs.models import AuditLog
 from app.products.models import Product
-from app.stock.models import StockMovement
+from app.stock.models import StockMovement, LpnContainer
 from app.users.models import User
+from app.orders.models import InboundOrder, InboundOrderItem
 from app.warehouses.models import Rack, Shelf
 
 _SENSITIVE_KEYS: frozenset[str] = frozenset({
@@ -245,7 +246,12 @@ async def list_stock_movements(
     warehouse_id: int | None = None,
     product_id: int | None = None,
     sku_code: str | None = None,
+    inbound_order_id: int | None = None,
+    invoice_number: str | None = None,
+    lpn_container_id: int | None = None,
+    lpn_qr: str | None = None,
     shelf_id: int | None = None,
+    shelf_code: str | None = None,
     order_id: int | None = None,
     user_id: int | None = None,
     movement_type: StockMovementType | None = None,
@@ -267,8 +273,16 @@ async def list_stock_movements(
         conditions.append(StockMovement.product_id == product_id)
     if sku_code and sku_code.strip():
         conditions.append(Product.sku_code == sku_code.strip())
+    if inbound_order_id is not None:
+        conditions.append(InboundOrder.id == inbound_order_id)
+    if invoice_number and invoice_number.strip():
+        conditions.append(StockMovement.lpn_container_id == lpn_container_id)
+    if lpn_qr and lpn_qr.strip():
+        conditions.append(LpnContainer.qr == lpn_qr.strip())
     if shelf_id is not None:
         conditions.append(StockMovement.shelf_id == shelf_id)
+    if shelf_code and shelf_code.strip():
+        conditions.append(Shelf.code == shelf_code.strip())
     if order_id is not None:
         conditions.append(StockMovement.order_id == order_id)
     if user_id is not None:
@@ -286,6 +300,10 @@ async def list_stock_movements(
             StockMovement.shelf_id,
             Shelf.code,
             Rack.code,
+            StockMovement.lpn_container_id,
+            LpnContainer.qr,
+            InboundOrder.id,
+            InboundOrder.invoice_number,
             StockMovement.quantity,
             StockMovement.movement_type,
             StockMovement.order_id,
@@ -306,6 +324,18 @@ async def list_stock_movements(
         .join(
             Rack,
             Shelf.rack_id == Rack.id
+        )
+        .outerjoin(
+            LpnContainer,
+            StockMovement.lpn_container_id == LpnContainer.id,
+        )
+        .outerjoin(
+            InboundOrderItem,
+            LpnContainer.inbound_order_item_id == InboundOrderItem.id,
+        )
+        .outerjoin(
+            InboundOrder,
+            InboundOrderItem.inbound_order_id == InboundOrder.id,
         )
         .outerjoin(
             User,
@@ -343,13 +373,17 @@ async def list_stock_movements(
             "shelf_id": row[5],
             "shelf_code": row[6],
             "rack_code": row[7],
-            "quantity": row[8],
-            "movement_type": row[9],
-            "order_id": row[10],
-            "created_by_user_id": row[11],
-            "user_email": row[12],
-            "user_full_name": f"{row[13]} {row[14]}".strip() if row[13] else None,
-            "created_at": row[15],
+            "lpn_container_id": row[8],
+            "lpn_qr": row[9],
+            "inbound_order_id": row[10],
+            "invoice_number": row[11],
+            "quantity": row[12],
+            "movement_type": row[13],
+            "order_id": row[14],
+            "created_by_user_id": row[15],
+            "user_email": row[16],
+            "user_full_name": f"{row[17]} {row[18]}".strip() if row[17] else None,
+            "created_at": row[19],
         }
         for row in rows
     ]
