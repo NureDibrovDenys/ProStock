@@ -7,6 +7,9 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from logging import Logger
 
+from fastapi import Request
+from app.logs import crud as audit_crud
+
 from sqlalchemy import Select, and_, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -21,6 +24,8 @@ from app.core.enums import (
     TaskStatus,
     TaskStepStatus,
     TaskType,
+    AuditEventType,
+    AuditEntityType,
 )
 from app.orders.crud import InboundOrderNotFoundError
 from app.orders.models import (
@@ -586,6 +591,8 @@ async def create_putaway_task_from_inbound_order(
     inbound_order_id: int,
     data: PutawayTaskCreate,
     created_by_user_id: int,
+    *,
+    request: Request | None = None,
 ) -> WarehouseTask:
     """
     Creates a put-away task from a posted inbound order: one step per LPN container.
@@ -689,6 +696,26 @@ async def create_putaway_task_from_inbound_order(
                     for assignee_id in assignee_ids
                 ]
             )
+
+        await audit_crud.create_audit_log(
+            session,
+            action=AuditEventType.TASK_CREATED,
+            user_id=created_by_user_id,
+            entity_type=AuditEntityType.WAREHOUSE_TASK,
+            entity_id=task.id,
+            details={
+                "task_type": task.task_type.value,
+                "task_status": task.task_status.value,
+                "warehouse_id": task.warehouse_id,
+                "inbound_order_id": locked_order.id,
+                "invoice_number": locked_order.invoice_number,
+                "priority": task.priority,
+                "assignee_user_ids": assignee_ids,
+                "steps_count": len(steps),
+            },
+            request=request,
+            commit=False,
+        )
 
         await session.commit()
     except IntegrityError as e:
@@ -1386,6 +1413,8 @@ async def create_pick_task_from_outbound_order(
     outbound_order_id: int,
     data: PutawayTaskCreate,
     created_by_user_id: int,
+    *,
+    request: Request | None = None,
 ) -> WarehouseTask:
     """Створює завдання на відбір для вихідної накладної."""
 
@@ -1437,7 +1466,7 @@ async def create_pick_task_from_outbound_order(
     if has_assignees:
         for user_id in assignee_ids:
             session.add(
-                WarehouseTaskAssignee(task_id=task.id, user_id=user_id)
+                WarehouseTaskAssignee(warehouse_task_id=task.id, user_id=user_id)
             )
         task.task_status = TaskStatus.ASSIGNED
 
@@ -1450,7 +1479,28 @@ async def create_pick_task_from_outbound_order(
     )
 
     try:
+        await audit_crud.create_audit_log(
+            session,
+            action=AuditEventType.TASK_CREATED,
+            user_id=created_by_user_id,
+            entity_type=AuditEntityType.WAREHOUSE_TASK,
+            entity_id=task.id,
+            details={
+                "task_type": task.task_type.value,
+                "task_status": task.task_status.value,
+                "warehouse_id": task.warehouse_id,
+                "outbound_order_id": order.id,
+                "invoice_number": order.invoice_number,
+                "priority": task.priority,
+                "assignee_user_ids": assignee_ids,
+                "steps_count": len(plan),
+            },
+            request=request,
+            commit=False,
+        )
+
         await session.commit()
+
     except IntegrityError as error:
         await session.rollback()
         raise TaskAlreadyExistsError(
