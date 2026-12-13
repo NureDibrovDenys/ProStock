@@ -113,6 +113,11 @@
   font-size: 14px;
 }
 
+.rackFilter {
+  flex-basis: 110px;
+  min-width: 90px;
+}
+
 .textFilter:focus {
   outline: none;
   border-color: var(--color-primary);
@@ -348,8 +353,22 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* Полиця «звідки → куди»: відсутній бік руху (прихід ззовні, відвантаження) - приглушено */
+.routeArrow {
+  color: var(--color-muted);
+}
+
+.routeNone {
+  color: var(--color-muted);
+  font-style: italic;
+}
+
+/* Кількість - по центру колонки: і заголовок, і значення (у .table th стоїть left) */
+.table .num {
+  text-align: center;
+}
+
 .num {
-  text-align: right;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }

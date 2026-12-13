@@ -20,7 +20,6 @@ export type AuditEventType =
   | 'order_posted'
   | 'order_cancelled'
   | 'task_step_completed'
-  // Події складу й залишків (backend feature/logs-api); до злиття бекенду не приходять
   | 'warehouse_created'
   | 'warehouse_updated'
   | 'warehouse_deleted'
@@ -40,7 +39,24 @@ export type AuditEntityType =
   | 'shelf'
   | 'stock_item';
 
-export type StockMovementType = 'inbound_order' | 'outbound_order' | 'manual';
+/**
+ * Тип руху. Бекенд зараз пише inbound_order (розміщення за прихідною), outbound_order
+ * (відбір під вихідну) і manual (ручна корекція); putaway, picking і correction - нові
+ * назви тих самих дій, які бекенд уже приймає й може почати писати.
+ */
+export type StockMovementType = 'inbound_order' | 'outbound_order' | 'manual' | 'putaway' | 'picking' | 'correction';
+
+/** Три дії з точки зору складу - так рух показано на мітках і у фільтрі. */
+export type MovementKind = 'putaway' | 'picking' | 'correction';
+
+export const MOVEMENT_KIND: Record<StockMovementType, MovementKind> = {
+  inbound_order: 'putaway',
+  putaway: 'putaway',
+  outbound_order: 'picking',
+  picking: 'picking',
+  manual: 'correction',
+  correction: 'correction',
+};
 
 export interface AuditLogUser {
   user_id: number;
@@ -67,17 +83,19 @@ export interface StockMovementRow {
   sku_code: string;
   product_name: string;
   warehouse_id: number;
-  shelf_id: number;
-  shelf_code: string;
-  rack_code: string;
-  /**
-   * LPN і партія (номер прихідної накладної) руху. Бекенд віддає їх після злиття
-   * feature/logs-api; до того полів немає - тому необовʼязкові.
-   */
-  lpn_container_id?: number | null;
-  lpn_qr?: string | null;
-  inbound_order_id?: number | null;
-  invoice_number?: string | null;
+  /** Полиця, з якої товар забрали (відбір, списання); null - товар прийшов ззовні. */
+  source_shelf_id: number | null;
+  source_shelf_code: string | null;
+  source_rack_code: string | null;
+  /** Полиця, на яку товар поклали (розміщення, оприбуткування); null - товар пішов зі складу. */
+  destination_shelf_id: number | null;
+  destination_shelf_code: string | null;
+  destination_rack_code: string | null;
+  /** LPN-контейнер і партія (номер прихідної накладної) руху. */
+  lpn_container_id: number | null;
+  lpn_qr: string | null;
+  inbound_order_id: number | null;
+  invoice_number: string | null;
   /** Decimal приходить рядком, напр. "12.000". */
   quantity: string;
   movement_type: StockMovementType;
@@ -124,9 +142,12 @@ export interface MovementFilters {
   /** LPN: id або точний QR («LPN-0000025»). */
   lpn_container_id?: number;
   lpn_qr?: string;
+  /** Полиця-джерело або полиця-призначення. */
   shelf_id?: number;
-  /** Точний код полиці. */
+  /** Точний код полиці-джерела або полиці-призначення; разом з rack_code - у межах стелажа. */
   shelf_code?: string;
+  /** Точний код стелажа полиці-джерела або полиці-призначення. */
+  rack_code?: string;
   order_id?: number;
   user_id?: number;
   movement_type?: StockMovementType;
@@ -177,10 +198,20 @@ export const AUDIT_ENTITY_LABELS: Record<AuditEntityType, string> = {
   stock_item: 'Позиція залишку',
 };
 
-export const MOVEMENT_TYPE_LABELS: Record<StockMovementType, string> = {
-  inbound_order: 'Розміщення',
-  outbound_order: 'Відбір',
-  manual: 'Корекція',
+export const MOVEMENT_KIND_LABELS: Record<MovementKind, string> = {
+  putaway: 'Розміщення',
+  picking: 'Відбір',
+  correction: 'Корекція',
+};
+
+/**
+ * Значення movement_type, яким фільтр шукає кожну дію. Бекенд приймає лише одне значення,
+ * тож беремо те, яке він справді пише зараз.
+ */
+export const MOVEMENT_KIND_FILTER: Record<MovementKind, StockMovementType> = {
+  putaway: 'inbound_order',
+  picking: 'outbound_order',
+  correction: 'manual',
 };
 
 /** Усі сторінки за фільтрами (для експорту): бекенд віддає щонайбільше 100 рядків за раз. */

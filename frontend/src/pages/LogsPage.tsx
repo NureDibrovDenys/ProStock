@@ -7,7 +7,8 @@ import { ApiError } from '../api/client';
 import {
   AUDIT_ENTITY_LABELS,
   AUDIT_EVENT_LABELS,
-  MOVEMENT_TYPE_LABELS,
+  MOVEMENT_KIND_FILTER,
+  MOVEMENT_KIND_LABELS,
   fetchAllPages,
   getAuditLogs,
   getStockMovements,
@@ -17,7 +18,7 @@ import {
   type AuditLogRow,
   type LogPage,
   type MovementFilters,
-  type StockMovementType,
+  type MovementKind,
 } from '../api/logs';
 import type { RoleName, User } from '../api/types';
 import { ROLE_LABELS, getUsers } from '../api/users';
@@ -32,7 +33,6 @@ import { ErrorState, LoadingState, PageHeader } from '../components/ui';
 import { useDebouncedValue } from '../hooks/useDebouncedValue';
 import { useWarehouseName } from '../hooks/useWarehouse';
 import { cx } from '../lib/cx';
-import { shelfLocation } from '../components/labels/labelData';
 import { formatNumber } from '../lib/format';
 import {
   PERIOD_LABELS,
@@ -45,8 +45,10 @@ import {
   kyivDateTime,
   kyivMoment,
   kyivTime,
+  movementDestination,
   movementDocumentLink,
   movementLabel,
+  movementSource,
   objectLabel,
   periodCaption,
   periodRange,
@@ -596,10 +598,11 @@ function MovementLogView({ tabs }: { tabs: ReactNode }) {
   const [preset, setPreset] = useState<PeriodPreset>(initial.preset ?? DEFAULT_PERIOD);
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
-  const [movementType, setMovementType] = useState<StockMovementType | ''>('');
+  const [movementKind, setMovementKind] = useState<MovementKind | ''>('');
   // Один рядок пошуку: «LPN-…» шукає контейнер, решта - SKU (бекенд порівнює точно)
   const [term, setTerm] = useState(initial.term);
   const [batch, setBatch] = useState(initial.batch);
+  const [rack, setRack] = useState('');
   // Полиця з мапи стоїть у полі «Полиця», але шукаємо за id: коди полиць повторюються в різних
   // стелажах. Щойно текст поля змінили - зв'язок із мапою відпадає і пошук іде за кодом.
   const [shelfLink, setShelfLink] = useState(
@@ -608,6 +611,7 @@ function MovementLogView({ tabs }: { tabs: ReactNode }) {
   const [shelf, setShelf] = useState(shelfLink?.label ?? '');
   const debouncedTerm = useDebouncedValue(term.trim(), 350);
   const debouncedBatch = useDebouncedValue(batch.trim(), 350);
+  const debouncedRack = useDebouncedValue(rack.trim(), 350);
   const debouncedShelf = useDebouncedValue(shelf.trim(), 350);
   const [page, setPage] = useState(1);
   const [exporting, setExporting] = useState(false);
@@ -623,12 +627,15 @@ function MovementLogView({ tabs }: { tabs: ReactNode }) {
   const period = periodRange(preset, from, to);
   const filters: MovementFilters = {
     ...period,
-    movement_type: movementType || undefined,
+    movement_type: movementKind ? MOVEMENT_KIND_FILTER[movementKind] : undefined,
     sku_code: debouncedTerm && !isLpn ? debouncedTerm : undefined,
     lpn_qr: isLpn ? debouncedTerm.toUpperCase() : undefined,
     invoice_number: debouncedBatch || undefined,
-    shelf_code: shelfLink ? undefined : debouncedShelf || undefined,
+    // Полиця-джерело або полиця-призначення; стелаж уточнює, бо коди полиць повторюються.
+    // Полиця з мапи - точно за id.
     shelf_id: shelfLink?.id,
+    rack_code: shelfLink ? undefined : debouncedRack || undefined,
+    shelf_code: shelfLink ? undefined : debouncedShelf || undefined,
   };
 
   const listQuery = useQuery({
@@ -642,16 +649,22 @@ function MovementLogView({ tabs }: { tabs: ReactNode }) {
       queryFn: () => getStockMovements({ ...period, ...extra, page: 1, page_size: 1 }),
     }) as const;
   const totalQuery = useQuery(countQuery('all', {}));
-  const inboundQuery = useQuery(countQuery('inbound', { movement_type: 'inbound_order' }));
-  const outboundQuery = useQuery(countQuery('outbound', { movement_type: 'outbound_order' }));
-  const manualQuery = useQuery(countQuery('manual', { movement_type: 'manual' }));
+  const inboundQuery = useQuery(countQuery('putaway', { movement_type: MOVEMENT_KIND_FILTER.putaway }));
+  const outboundQuery = useQuery(countQuery('picking', { movement_type: MOVEMENT_KIND_FILTER.picking }));
+  const manualQuery = useQuery(countQuery('correction', { movement_type: MOVEMENT_KIND_FILTER.correction }));
 
   const data = listQuery.data;
-  const hasFilters = Boolean(term.trim() || batch.trim() || shelf.trim() || movementType || preset !== DEFAULT_PERIOD);
+  const hasFilters = Boolean(
+    term.trim() || batch.trim() || rack.trim() || shelf.trim() || movementKind || preset !== DEFAULT_PERIOD,
+  );
   const activeQuery = [
     debouncedTerm && (isLpn ? `LPN «${debouncedTerm.toUpperCase()}»` : `SKU «${debouncedTerm}»`),
     debouncedBatch && `партією «${debouncedBatch}»`,
-    shelfLink ? `полицею «${shelfLink.label}»` : debouncedShelf && `полицею «${debouncedShelf}»`,
+    shelfLink
+      ? `полицею «${shelfLink.label}»`
+      : [debouncedRack && `стелажем «${debouncedRack}»`, debouncedShelf && `полицею «${debouncedShelf}»`]
+          .filter(Boolean)
+          .join(', '),
   ]
     .filter(Boolean)
     .join(', ');
@@ -662,9 +675,10 @@ function MovementLogView({ tabs }: { tabs: ReactNode }) {
     setPreset(DEFAULT_PERIOD);
     setFrom('');
     setTo('');
-    setMovementType('');
+    setMovementKind('');
     setTerm('');
     setBatch('');
+    setRack('');
     setShelf('');
     setShelfLink(null);
     setPage(1);
@@ -683,8 +697,10 @@ function MovementLogView({ tabs }: { tabs: ReactNode }) {
           'Товар',
           'Партія',
           'LPN',
-          'Стелаж',
-          'Полиця',
+          'Звідки: стелаж',
+          'Звідки: полиця',
+          'Куди: стелаж',
+          'Куди: полиця',
           'Кількість',
           'Накладна (id)',
           'Виконавець',
@@ -696,13 +712,15 @@ function MovementLogView({ tabs }: { tabs: ReactNode }) {
           row.product_name,
           row.invoice_number ?? '',
           row.lpn_qr ?? '',
-          row.rack_code,
-          row.shelf_code,
+          row.source_rack_code ?? '',
+          row.source_shelf_code ?? '',
+          row.destination_rack_code ?? '',
+          row.destination_shelf_code ?? '',
           row.quantity,
           row.order_id,
           row.user_full_name ?? row.user_email ?? '',
         ]),
-        [8, 9],
+        [10, 11],
       );
       if (items.length < total)
         toast.info(`Експортовано перші ${formatNumber(items.length)} з ${formatNumber(total)} рухів`);
@@ -767,6 +785,23 @@ function MovementLogView({ tabs }: { tabs: ReactNode }) {
 
         <input
           type="search"
+          className={cx(styles.textFilter, styles.rackFilter)}
+          placeholder="Стелаж"
+          value={rack}
+          maxLength={50}
+          onChange={(event) => {
+            // Полиця з мапи прийшла як підпис («R-1 · 2»), а не код - зі зміною стелажа її знімаємо
+            if (shelfLink) {
+              setShelfLink(null);
+              setShelf('');
+            }
+            update(setRack)(event.target.value);
+          }}
+          aria-label="Стелаж: точний код, звідки або куди рухався товар"
+        />
+
+        <input
+          type="search"
           className={styles.textFilter}
           placeholder="Полиця (код)"
           value={shelf}
@@ -775,19 +810,19 @@ function MovementLogView({ tabs }: { tabs: ReactNode }) {
             setShelfLink(null);
             update(setShelf)(event.target.value);
           }}
-          aria-label="Полиця: точний код"
+          aria-label="Полиця: точний код, звідки або куди рухався товар"
         />
 
         <select
           className={styles.filterSelect}
-          value={movementType}
-          onChange={(event) => update(setMovementType)(event.target.value as StockMovementType | '')}
+          value={movementKind}
+          onChange={(event) => update(setMovementKind)(event.target.value as MovementKind | '')}
           aria-label="Тип руху"
         >
           <option value="">Тип руху: усі</option>
-          {(Object.keys(MOVEMENT_TYPE_LABELS) as StockMovementType[]).map((value) => (
+          {(Object.keys(MOVEMENT_KIND_LABELS) as MovementKind[]).map((value) => (
             <option key={value} value={value}>
-              {MOVEMENT_TYPE_LABELS[value]}
+              {MOVEMENT_KIND_LABELS[value]}
             </option>
           ))}
         </select>
@@ -838,7 +873,7 @@ function MovementLogView({ tabs }: { tabs: ReactNode }) {
                     <th scope="col">Товар</th>
                     <th scope="col">Партія</th>
                     <th scope="col">LPN</th>
-                    <th scope="col">Полиця</th>
+                    <th scope="col">Звідки → куди</th>
                     <th scope="col" className={styles.num}>
                       К-сть
                     </th>
@@ -850,6 +885,8 @@ function MovementLogView({ tabs }: { tabs: ReactNode }) {
                   {data.items.map((row) => {
                     const quantity = Number(row.quantity);
                     const documentLink = movementDocumentLink(row);
+                    const source = movementSource(row);
+                    const destination = movementDestination(row);
                     return (
                       <tr key={row.movement_id}>
                         <td className={styles.timeCell}>
@@ -890,7 +927,13 @@ function MovementLogView({ tabs }: { tabs: ReactNode }) {
                             '—'
                           )}
                         </td>
-                        <td className={styles.shelf}>{shelfLocation(row.rack_code, row.shelf_code)}</td>
+                        <td className={styles.shelf}>
+                          <span className={cx(!source && styles.routeNone)}>{source ?? 'ззовні'}</span>
+                          <span className={styles.routeArrow} aria-label="до">
+                            {' → '}
+                          </span>
+                          <span className={cx(!destination && styles.routeNone)}>{destination ?? 'зі складу'}</span>
+                        </td>
                         <td
                           className={cx(
                             styles.num,

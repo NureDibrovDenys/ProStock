@@ -1,12 +1,16 @@
 import {
   AUDIT_ENTITY_LABELS,
   AUDIT_EVENT_LABELS,
-  MOVEMENT_TYPE_LABELS,
+  MOVEMENT_KIND,
+  MOVEMENT_KIND_LABELS,
   type AuditEventType,
   type AuditLogRow,
+  type MovementKind,
   type StockMovementRow,
+  type StockMovementType,
 } from '../api/logs';
 import type { RoleName } from '../api/types';
+import { shelfLocation } from '../components/labels/labelData';
 import { ROLE_LABELS } from '../api/users';
 
 // ── Час ──────────────────────────────────────────────────────────────────
@@ -377,19 +381,33 @@ export function describeUserAgent(ua: string | null): string | null {
 
 export type MovementTone = 'success' | 'info' | 'warning';
 
-export const MOVEMENT_TONES: Record<StockMovementRow['movement_type'], MovementTone> = {
-  inbound_order: 'success',
-  outbound_order: 'info',
-  manual: 'warning',
+export const MOVEMENT_KIND_TONES: Record<MovementKind, MovementTone> = {
+  putaway: 'success',
+  picking: 'info',
+  correction: 'warning',
 };
 
-export const movementLabel = (type: string) => MOVEMENT_TYPE_LABELS[type as StockMovementRow['movement_type']] ?? type;
+export const movementKind = (type: StockMovementType): MovementKind | undefined => MOVEMENT_KIND[type];
 
-/** Документ руху: приймання - прихідна, відбір - вихідна накладна. */
+export const movementLabel = (type: StockMovementType) => {
+  const kind = movementKind(type);
+  return kind ? MOVEMENT_KIND_LABELS[kind] : type;
+};
+
+/** Полиця-джерело руху («R-1 · 2»), або null, якщо товар прийшов ззовні. */
+export const movementSource = (row: StockMovementRow): string | null =>
+  row.source_shelf_code ? shelfLocation(row.source_rack_code, row.source_shelf_code) : null;
+
+/** Полиця-призначення руху, або null, якщо товар пішов зі складу. */
+export const movementDestination = (row: StockMovementRow): string | null =>
+  row.destination_shelf_code ? shelfLocation(row.destination_rack_code, row.destination_shelf_code) : null;
+
+/** Документ руху: розміщення - прихідна, відбір - вихідна накладна. */
 export function movementDocumentLink(row: StockMovementRow): string | null {
   if (row.order_id === null) return null;
-  if (row.movement_type === 'inbound_order') return `/orders/inbound/${row.order_id}/edit`;
-  if (row.movement_type === 'outbound_order') return `/orders/outbound/${row.order_id}/edit`;
+  const kind = movementKind(row.movement_type);
+  if (kind === 'putaway') return `/orders/inbound/${row.order_id}/edit`;
+  if (kind === 'picking') return `/orders/outbound/${row.order_id}/edit`;
   return null;
 }
 
