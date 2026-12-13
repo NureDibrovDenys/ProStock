@@ -24,11 +24,15 @@ class ScannerScreen extends StatefulWidget {
     required this.repository,
     this.onExit,
     this.isActive = true,
+    this.onScanShelf,
   });
 
   final TasksApi repository;
   final VoidCallback? onExit;
   final bool isActive;
+
+  /// Без активного завдання сканер може показати вміст полиці.
+  final VoidCallback? onScanShelf;
 
   @override
   State<ScannerScreen> createState() => _ScannerScreenState();
@@ -353,7 +357,7 @@ class _ScannerScreenState extends State<ScannerScreen> {
                 : _loadError != null
                     ? _LoadError(message: _loadError!, onRetry: _load)
                     : !hasWork
-                        ? _NoActiveTask(onExit: widget.onExit)
+                        ? _NoActiveTask(onExit: widget.onExit, onScanShelf: widget.onScanShelf)
                         : _buildScannerArea(),
           ),
         ),
@@ -921,9 +925,10 @@ class _LoadError extends StatelessWidget {
 }
 
 class _NoActiveTask extends StatelessWidget {
-  const _NoActiveTask({this.onExit});
+  const _NoActiveTask({this.onExit, this.onScanShelf});
 
   final VoidCallback? onExit;
+  final VoidCallback? onScanShelf;
 
   @override
   Widget build(BuildContext context) {
@@ -946,11 +951,23 @@ class _NoActiveTask extends StatelessWidget {
             ),
             const SizedBox(height: 6),
             Text(
-              'Візьміть завдання в роботу, щоб сканувати полиці.',
+              'Візьміть завдання в роботу або перегляньте вміст полиці за її QR.',
               textAlign: TextAlign.center,
               style: TextStyle(color: _frameIdle.withValues(alpha: 0.7)),
             ),
             const SizedBox(height: 16),
+            if (onScanShelf != null) ...[
+              FilledButton.icon(
+                onPressed: onScanShelf,
+                style: FilledButton.styleFrom(
+                  backgroundColor: _frameIdle,
+                  foregroundColor: _dark,
+                ),
+                icon: const Icon(Icons.shelves, size: 18),
+                label: const Text('Переглянути полицю'),
+              ),
+              const SizedBox(height: 8),
+            ],
             OutlinedButton(
               onPressed: onExit,
               style: OutlinedButton.styleFrom(
