@@ -1,4 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
+import { ChevronDown } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { getRacks, getWarehouseMap, listShelves } from '../api/warehouse';
@@ -87,6 +88,8 @@ export function WarehousePage() {
     },
   });
 
+  const [legendOpen, setLegendOpen] = useState(selectedRack === null);
+
   const select = (rack: string | null, shelfId: number | null = null) => {
     const next = new URLSearchParams(searchParams);
     if (rack) next.set('rack', rack);
@@ -94,6 +97,8 @@ export function WarehousePage() {
     if (rack && shelfId) next.set('shelf', String(shelfId));
     else next.delete('shelf');
     setSearchParams(next, { replace: true });
+    // Відкрили стелаж - легенда згортається, щоб дати місце вмісту полиці; закрили - розгортається
+    if (Boolean(rack) !== Boolean(selectedRack)) setLegendOpen(!rack);
   };
 
   // Клік по секції ще не завантаженого стелажа: полицю обираємо, щойно прийде список
@@ -233,25 +238,35 @@ export function WarehousePage() {
             />
           )}
 
-          <div className={styles.legend}>
-            <h2 className={styles.legendTitle}>Легенда</h2>
-            {LEGEND.map((entry) => (
-              <div key={entry.label} className={styles.legendRow}>
-                <span className={cx(styles.swatch, entry.className)} />
-                {entry.label}
-              </div>
-            ))}
-            {legendRack && (
-              <p className={styles.legendNote}>
-                Стелаж {legendRack.name}{' '}
-                {fills[legendRack.name] !== undefined
-                  ? `заповнений на ${fills[legendRack.name]}%`
-                  : racksQuery.isError
-                    ? '- дані про заповнення недоступні'
-                    : '- немає даних про заповнення'}
-              </p>
-            )}
-          </div>
+          {/* Легенда завжди внизу колонки: з відкритим стелажем згорнута до заголовка, а панель гортається сама */}
+          <details
+            className={styles.legend}
+            open={legendOpen}
+            onToggle={(event) => setLegendOpen(event.currentTarget.open)}
+          >
+            <summary className={styles.legendTitle}>
+              Легенда
+              <ChevronDown size={18} className={styles.legendChevron} aria-hidden />
+            </summary>
+            <div className={styles.legendBody}>
+              {LEGEND.map((entry) => (
+                <div key={entry.label} className={styles.legendRow}>
+                  <span className={cx(styles.swatch, entry.className)} />
+                  {entry.label}
+                </div>
+              ))}
+              {legendRack && (
+                <p className={styles.legendNote}>
+                  Стелаж {legendRack.name}{' '}
+                  {fills[legendRack.name] !== undefined
+                    ? `заповнений на ${fills[legendRack.name]}%`
+                    : racksQuery.isError
+                      ? '- дані про заповнення недоступні'
+                      : '- немає даних про заповнення'}
+                </p>
+              )}
+            </div>
+          </details>
         </aside>
       </div>
     </>

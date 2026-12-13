@@ -600,11 +600,12 @@ function MovementLogView({ tabs }: { tabs: ReactNode }) {
   // Один рядок пошуку: «LPN-…» шукає контейнер, решта - SKU (бекенд порівнює точно)
   const [term, setTerm] = useState(initial.term);
   const [batch, setBatch] = useState(initial.batch);
-  const [shelf, setShelf] = useState('');
-  // Полиця з мапи: коди полиць повторюються в різних стелажах, тож фільтр - за id, а підпис - для чипа
+  // Полиця з мапи стоїть у полі «Полиця», але шукаємо за id: коди полиць повторюються в різних
+  // стелажах. Щойно текст поля змінили - зв'язок із мапою відпадає і пошук іде за кодом.
   const [shelfLink, setShelfLink] = useState(
     initial.shelfId ? { id: initial.shelfId, label: initial.shelfLabel || `#${initial.shelfId}` } : null,
   );
+  const [shelf, setShelf] = useState(shelfLink?.label ?? '');
   const debouncedTerm = useDebouncedValue(term.trim(), 350);
   const debouncedBatch = useDebouncedValue(batch.trim(), 350);
   const debouncedShelf = useDebouncedValue(shelf.trim(), 350);
@@ -626,7 +627,7 @@ function MovementLogView({ tabs }: { tabs: ReactNode }) {
     sku_code: debouncedTerm && !isLpn ? debouncedTerm : undefined,
     lpn_qr: isLpn ? debouncedTerm.toUpperCase() : undefined,
     invoice_number: debouncedBatch || undefined,
-    shelf_code: debouncedShelf || undefined,
+    shelf_code: shelfLink ? undefined : debouncedShelf || undefined,
     shelf_id: shelfLink?.id,
   };
 
@@ -646,14 +647,11 @@ function MovementLogView({ tabs }: { tabs: ReactNode }) {
   const manualQuery = useQuery(countQuery('manual', { movement_type: 'manual' }));
 
   const data = listQuery.data;
-  const hasFilters = Boolean(
-    term.trim() || batch.trim() || shelf.trim() || shelfLink || movementType || preset !== DEFAULT_PERIOD,
-  );
+  const hasFilters = Boolean(term.trim() || batch.trim() || shelf.trim() || movementType || preset !== DEFAULT_PERIOD);
   const activeQuery = [
     debouncedTerm && (isLpn ? `LPN «${debouncedTerm.toUpperCase()}»` : `SKU «${debouncedTerm}»`),
     debouncedBatch && `партією «${debouncedBatch}»`,
-    debouncedShelf && `полицею «${debouncedShelf}»`,
-    shelfLink && `полицею «${shelfLink.label}»`,
+    shelfLink ? `полицею «${shelfLink.label}»` : debouncedShelf && `полицею «${debouncedShelf}»`,
   ]
     .filter(Boolean)
     .join(', ');
@@ -773,7 +771,10 @@ function MovementLogView({ tabs }: { tabs: ReactNode }) {
           placeholder="Полиця (код)"
           value={shelf}
           maxLength={50}
-          onChange={(event) => update(setShelf)(event.target.value)}
+          onChange={(event) => {
+            setShelfLink(null);
+            update(setShelf)(event.target.value);
+          }}
           aria-label="Полиця: точний код"
         />
 
@@ -801,16 +802,6 @@ function MovementLogView({ tabs }: { tabs: ReactNode }) {
         />
 
         <div className={styles.filtersEnd}>
-          {shelfLink && (
-            <button
-              type="button"
-              className={styles.resetChip}
-              onClick={() => update(setShelfLink)(null)}
-              aria-label={`Прибрати фільтр за полицею ${shelfLink.label}`}
-            >
-              Полиця {shelfLink.label} <X size={12} aria-hidden />
-            </button>
-          )}
           {hasFilters && (
             <button type="button" className={styles.resetChip} onClick={resetFilters}>
               Скинути фільтри

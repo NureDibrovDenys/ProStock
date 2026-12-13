@@ -33,21 +33,52 @@
   display: flex;
   flex-direction: column;
   gap: 16px;
+  /* Висота мапи: панель стелажа гортається всередині, легенда лишається на виду */
+  height: max(480px, calc(100vh - 224px));
+}
+
+.side > :first-child:not(.legend) {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
 }
 
 .legend {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-  padding: 20px;
+  flex-shrink: 0;
+  padding: 16px 20px;
   background: var(--color-surface);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
 }
 
 .legendTitle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   font-size: 18px;
   font-weight: 600;
+  list-style: none;
+  cursor: pointer;
+}
+
+.legendTitle::-webkit-details-marker {
+  display: none;
+}
+
+.legendChevron {
+  color: var(--color-muted);
+  transition: transform 0.15s;
+}
+
+.legend:not([open]) .legendChevron {
+  transform: rotate(-90deg);
+}
+
+.legendBody {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin-top: 14px;
 }
 
 .legendRow {
@@ -112,14 +143,17 @@
     grid-template-columns: minmax(0, 1fr);
   }
 
+  .side {
+    height: auto;
+  }
+
   .legend {
     order: -1;
+  }
+
+  .legendBody {
     flex-direction: row;
     flex-wrap: wrap;
     gap: 10px 20px;
-  }
-
-  .legendTitle {
-    display: none;
   }
 }

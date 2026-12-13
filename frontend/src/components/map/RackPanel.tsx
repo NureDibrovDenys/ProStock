@@ -1,9 +1,10 @@
 import { useQuery, type UseQueryResult } from '@tanstack/react-query';
-import { History, X } from 'lucide-react';
+import { ExternalLink, History, X } from 'lucide-react';
 import { Link } from 'react-router-dom';
-import { LPN_STATUS_LABELS, PACKAGE_LABELS } from '../../api/orders';
+import { LPN_STATUS_LABELS, PACKAGE_LABELS, inboundNumber } from '../../api/orders';
 import type { PackageType, Shelf, ShelfStockItem } from '../../api/types';
 import { getShelfContents } from '../../api/warehouse';
+import { useAuth } from '../../auth/AuthContext';
 import { cx } from '../../lib/cx';
 import { plural } from '../../lib/format';
 import { movementHistoryLink } from '../../lib/logs';
@@ -129,7 +130,8 @@ function ShelfContentsView({
   const items = query.data?.items ?? [];
   // Фактичний залишок - у items; тут лише контейнери, під які місце зарезервоване, але товару ще немає
   const pending = (query.data?.lpn_containers ?? []).filter((lpn) => lpn.status !== 'stored');
-  const percent = Math.round(shelf.volume_fill_percent ?? 0);
+  const volumePercent = Math.round(shelf.volume_fill_percent ?? 0);
+  const weightPercent = Math.round(shelf.weight_fill_percent ?? 0);
 
   return (
     <div className={styles.contents}>
@@ -145,10 +147,17 @@ function ShelfContentsView({
         )}
       </div>
 
+      {/* Об'єм і вага - різні межі: повна коробками полиця може бути легкою, тож показуємо обидві */}
       <div className={styles.fill}>
-        <ProgressBar percent={percent} />
+        <span className={styles.fillLabel}>Об'єм</span>
+        <ProgressBar percent={volumePercent} />
         <span className={styles.fillText}>
-          {percent}% · {formatQuantity(shelf.used_weight_kg)} / {formatQuantity(shelf.max_weight)} кг
+          {volumePercent}% · {formatQuantity(shelf.used_volume_m3)} / {formatQuantity(shelf.volume_m3)} м³
+        </span>
+        <span className={styles.fillLabel}>Вага</span>
+        <ProgressBar percent={weightPercent} />
+        <span className={styles.fillText}>
+          {weightPercent}% · {formatQuantity(shelf.used_weight_kg)} / {formatQuantity(shelf.max_weight)} кг
         </span>
       </div>
       {shelf.status === 'inactive' && (
@@ -189,6 +198,8 @@ function ShelfContentsView({
 }
 
 function ShelfItem({ item, canSeeHistory }: { item: ShelfStockItem; canSeeHistory: boolean }) {
+  // Партія - номер документа постачальника; поруч наш номер ПН-…, як у списку накладних
+  const canOpenOrders = useAuth().can('orders_manage');
   // Значення партії й LPN ведуть до їхньої історії - так само, як клік по них у журналі
   const value = (text: string, link: string, title: string) =>
     canSeeHistory ? (
@@ -203,16 +214,32 @@ function ShelfItem({ item, canSeeHistory }: { item: ShelfStockItem; canSeeHistor
     <li className={styles.item}>
       <div className={styles.itemHead}>
         <span className={styles.itemName}>{item.product_name}</span>
-        <span className={styles.quantity}>{formatQuantity(item.quantity)}</span>
+        <span className={styles.itemMeta}>
+          <span className={styles.code}>{item.sku_code}</span> · {packageLabel(item.package_type)}
+        </span>
       </div>
       <dl className={styles.facts}>
-        <dt>SKU</dt>
-        <dd>
-          <span className={styles.code}>{item.sku_code}</span> · {packageLabel(item.package_type)}
-        </dd>
+        <dt>Кількість</dt>
+        <dd className={styles.quantity}>{formatQuantity(item.quantity)}</dd>
         <dt>Партія</dt>
         <dd>
           {item.batch ? value(item.batch, movementHistoryLink({ batch: item.batch }), 'Рух товарів цієї партії') : '—'}
+          {item.inbound_order_id !== null && (
+            <>
+              {' · '}
+              {canOpenOrders ? (
+                <Link
+                  className={styles.code}
+                  to={`/orders/inbound/${item.inbound_order_id}/edit`}
+                  title="Відкрити прихідну накладну"
+                >
+                  {inboundNumber(item.inbound_order_id)} <ExternalLink size={11} aria-hidden />
+                </Link>
+              ) : (
+                <span className={styles.code}>{inboundNumber(item.inbound_order_id)}</span>
+              )}
+            </>
+          )}
         </dd>
         <dt>LPN</dt>
         <dd>
