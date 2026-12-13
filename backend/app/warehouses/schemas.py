@@ -226,6 +226,9 @@ class ShelfStockItemResponse(BaseModel):
     quantity: Decimal
     package_type: str
     lpn_container_id: int | None = None
+    lpn_qr: str | None = None
+    inbound_order_id: int | None = None
+    # Партія - номер прихідної накладної LPN; None для залишків без LPN.
     batch: str | None = None
 
 
