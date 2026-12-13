@@ -140,11 +140,18 @@ class StockMovement(Base):
         nullable=False,
         index=True,
     )
-    shelf_id: Mapped[int] = mapped_column(
-        "shelf_id",
+    source_shelf_id: Mapped[int | None] = mapped_column(
+        "source_shelf_id",
         BigInteger,
-        ForeignKey("shelf.shelf_id", ondelete="CASCADE"),
-        nullable=False,
+        ForeignKey("shelf.shelf_id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    destination_shelf_id: Mapped[int | None] = mapped_column(
+        "destination_shelf_id",
+        BigInteger,
+        ForeignKey("shelf.shelf_id", ondelete="SET NULL"),
+        nullable=True,
         index=True,
     )
     warehouse_id: Mapped[int] = mapped_column(
@@ -188,15 +195,29 @@ class StockMovement(Base):
         server_default=func.now(),
         nullable=False,
     )
-
+    
     product = relationship("Product", lazy="selectin")
+    source_shelf = relationship(
+        "Shelf",
+        foreign_keys=[source_shelf_id],
+        lazy="selectin",
+    )
+    destination_shelf = relationship(
+        "Shelf",
+        foreign_keys=[destination_shelf_id],
+        lazy="selectin",
+    )
     lpn_container: Mapped[LpnContainer | None] = relationship(
         "LpnContainer",
         lazy="selectin",
     )
-
+    
     __table_args__ = (
         CheckConstraint("quantity <> 0", name="check_stock_movement_quantity_not_zero"),
+        CheckConstraint(
+            "source_shelf_id IS NOT NULL OR destination_shelf_id IS NOT NULL",
+            name="check_stock_movement_has_shelf",
+        ),
         Index(
             "idx_stock_movement_created_at",
             created_at.desc(),
@@ -207,18 +228,25 @@ class StockMovement(Base):
             created_at.desc(),
         ),
         Index(
-            "idx_stock_movement_shelf_created",
-            "shelf_id",
+            "idx_stock_movement_source_shelf_created",
+            "source_shelf_id",
+            created_at.desc(),
+        ),
+        Index(
+            "idx_stock_movement_dest_shelf_created",
+            "destination_shelf_id",
             created_at.desc(),
         ),
     )
 
     def __repr__(self) -> str:
         return (
-            f"StockMovement(id={self.id!r},"
+            f"StockMovement(id={self.id!r}, "
             f"product_id={self.product_id!r}, "
+            f"source_shelf_id={self.source_shelf_id!r}, "
+            f"destination_shelf_id={self.destination_shelf_id!r}, "
             f"lpn_container_id={self.lpn_container_id!r}, "
-            f"quantity={self.quantity!r},"
+            f"quantity={self.quantity!r}, "
             f"type={self.movement_type!r})"
         )
 
