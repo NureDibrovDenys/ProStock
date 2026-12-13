@@ -26,7 +26,7 @@ from app.warehouses.schemas import (
     WarehouseUpdate,
     ShelfContentsResponse,
 )
-from backend.app.routers.auth import current_user
+
 
 router = APIRouter(prefix="/api/v1/warehouses", tags=["Warehouses"])
 
@@ -99,8 +99,9 @@ async def list_warehouses(
     description="Створює новий склад. Доступно лише адміністраторам (root / administrator).",
 )
 async def create_warehouse(
+    request: Request,
     data: WarehouseCreate,
-    current_use: dict = Depends(require_write),
+    current_user: dict = Depends(require_write),
     session: AsyncSession = Depends(get_async_session),
 ) -> WarehouseResponse:
     warehouse = await crud.create_warehouse(
