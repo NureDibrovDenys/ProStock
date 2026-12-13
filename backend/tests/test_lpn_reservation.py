@@ -199,7 +199,7 @@ async def test_store_on_shelf_adds_stock_and_movement(client: AsyncClient):
         movements = (
             await session.scalars(
                 select(StockMovement.quantity).where(
-                    StockMovement.shelf_id == a1,
+                    StockMovement.destination_shelf_id == a1,
                     StockMovement.product_id == fixture["product_id"],
                 )
             )

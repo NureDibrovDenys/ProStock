@@ -742,7 +742,7 @@ async def post_outbound_order(
     _check_warehouse_access(current_user, order.warehouse_id)
 
     try:
-        posted = await posting.post_inbound_order(
+        posted = await posting.post_outbound_order(
             session, order, user_id=current_user["id"], request=request,
         )
        
