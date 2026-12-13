@@ -7,16 +7,18 @@ from __future__ import annotations
 
 import math
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import get_async_session
 from app.core.enums import RoleName
 from app.core.rbac import ADMIN_ROLES
 from app.routers.map import _check_warehouse_access
-from app.stock import export, listing
+from app.stock import adjustments, export, listing
 from app.stock.listing import ProductStock, StockFilters, decimal_str
 from app.stock.schemas import (
+    StockAdjustmentCreate,
+    StockAdjustmentResponse,
     StockAvailability,
     StockBatchOption,
     StockBatchRef,
@@ -26,6 +28,7 @@ from app.stock.schemas import (
     StockSummary,
 )
 from app.utils.role_checker import RoleChecker
+from app.utils.security import require_roles
 
 stock_items_router: APIRouter = APIRouter(prefix="/api/v1/stock", tags=["Stock"])
 
@@ -174,3 +177,31 @@ async def list_stock_batches(
 ) -> list[StockBatchOption]:
     warehouse_id = resolve_warehouse(current_user, warehouse_id)
     return [StockBatchOption(**batch) for batch in await listing.list_batches(session, warehouse_id)]
+
+
+@stock_items_router.post(
+    "/placements/{stock_item_id}/adjust",
+    response_model=StockAdjustmentResponse,
+    summary="Ручна корекція залишку наявної позиції (адміністратор)",
+)
+async def adjust_stock_placement(
+    request: Request,
+    data: StockAdjustmentCreate,
+    stock_item_id: int = Path(..., gt=0),
+    warehouse_id: int = Query(..., gt=0),
+    current_user: dict = Depends(require_roles(*ADMIN_ROLES)),
+    session: AsyncSession = Depends(get_async_session),
+) -> StockAdjustmentResponse:
+    try:
+        return await adjustments.adjust_stock_item(
+            session,
+            warehouse_id=warehouse_id,
+            stock_item_id=stock_item_id,
+            data=data,
+            user_id=current_user["id"],
+            request=request,
+        )
+    except adjustments.AdjustmentNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except adjustments.AdjustmentConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc

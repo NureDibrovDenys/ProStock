@@ -130,9 +130,9 @@ async def list_stock_movements(
         None, gt=0,
         description="Source or destination shelf ID",
     ),
-    shelf_code: str | None = Query(
+       shelf_code: str | None = Query(
         None, min_length=1, max_length=50,
-        description="Source or destination shelf code",
+        description="Source or destination shelf code (combine with rack_code and warehouse_id)",
     ),
     source_shelf_id: int | None = Query(
         None, gt=0,
@@ -149,6 +149,10 @@ async def list_stock_movements(
     destination_shelf_code: str | None = Query(
         None, min_length=1, max_length=50,
         description="Destination shelf code",
+    ),
+    rack_code: str | None = Query(
+        None, min_length=1, max_length=30,
+        description="Source or destination rack code (within a warehouse)",
     ),
     order_id: int | None = Query(
         None, gt=0,
@@ -183,6 +187,7 @@ async def list_stock_movements(
         source_shelf_code=source_shelf_code,
         destination_shelf_id=destination_shelf_id,
         destination_shelf_code=destination_shelf_code,
+        rack_code=rack_code,
         order_id=order_id,
         user_id=user_id,
         movement_type=movement_type,

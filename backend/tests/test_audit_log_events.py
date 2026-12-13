@@ -681,7 +681,9 @@ async def test_cancelling_posted_inbound_order_is_logged(client: AsyncClient):
     fx = await _fixture(client, token)
     order = await _inbound(client, token, fx, "10")
     order_id = order["inbound_order_id"]
-    assert (await client.post(f"{INBOUND}/{order_id}/post", headers=auth(token))).status_code == 200
+    posted_response = await client.post(f"{INBOUND}/{order_id}/post", headers=auth(token),)
+    assert posted_response.status_code == 200
+    containers_count = len(posted_response.json()["placements"])
     mark = await _mark()
 
     response = await client.patch(f"{INBOUND}/{order_id}", headers=auth(token), json={"order_status": "canceled"})
@@ -689,7 +691,7 @@ async def test_cancelling_posted_inbound_order_is_logged(client: AsyncClient):
     assert response.status_code == 200, response.text
     row = await _single(mark, E.ORDER_CANCELLED)
     assert (row.user_id, row.entity_type, row.entity_id) == (admin_id, T.INBOUND_ORDER, order_id)
-    assert row.details == {"invoice_number": order["invoice_number"], "warehouse_id": fx["warehouse_id"]}
+    assert row.details == {"invoice_number": order["invoice_number"], "warehouse_id": fx["warehouse_id"], "canceled_containers": containers_count,}
 
 
 async def test_cancelling_draft_inbound_order_is_logged(client: AsyncClient):

@@ -256,6 +256,7 @@ async def list_stock_movements(
     source_shelf_code: str | None = None,
     destination_shelf_id: int | None = None,
     destination_shelf_code: str | None = None,
+    rack_code: str | None = None,
     order_id: int | None = None,
     user_id: int | None = None,
     movement_type: StockMovementType | None = None,
@@ -300,23 +301,48 @@ async def list_stock_movements(
     if destination_shelf_code and destination_shelf_code.strip():
         conditions.append(destination_shelf.code == destination_shelf_code.strip())
 
-    # Загальний фільтр по полиці шукає збіг як у джерелі, так і в призначенні
+   # Загальна фільтрація за полицею та стелажем.
+    # Усі параметри повинні відповідати одному місцю зберігання:
+    # або джерелу, або призначенню.
+
+    source_conditions: list = []
+    destination_conditions: list = []
+
     if shelf_id is not None:
-        conditions.append(
-            or_(
-                StockMovement.source_shelf_id == shelf_id,
-                StockMovement.destination_shelf_id == shelf_id,
-            )
+        source_conditions.append(
+            StockMovement.source_shelf_id == shelf_id
         )
-    if shelf_code and shelf_code.strip():
-        clean_shelf_code: str = shelf_code.strip()
-        conditions.append(
-            or_(
-                source_shelf.code == clean_shelf_code,
-                destination_shelf.code == clean_shelf_code,
-            )
+        destination_conditions.append(
+            StockMovement.destination_shelf_id == shelf_id
         )
 
+    if shelf_code and shelf_code.strip():
+        clean_shelf_code = shelf_code.strip()
+
+        source_conditions.append(
+            source_shelf.code == clean_shelf_code
+        )
+        destination_conditions.append(
+            destination_shelf.code == clean_shelf_code
+        )
+
+    if rack_code and rack_code.strip():
+        clean_rack_code = rack_code.strip()
+
+        source_conditions.append(
+            source_rack.code == clean_rack_code
+        )
+        destination_conditions.append(
+            destination_rack.code == clean_rack_code
+        )
+
+    if source_conditions:
+        conditions.append(
+            or_(
+                and_(*source_conditions),
+                and_(*destination_conditions),
+            )
+        )
     if order_id is not None:
         conditions.append(StockMovement.order_id == order_id)
     if user_id is not None:

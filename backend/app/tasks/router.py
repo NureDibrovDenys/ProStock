@@ -215,6 +215,7 @@ def _queue_record_to_response(
     ),
 )
 async def create_task_from_inbound_order(
+    request: Request,
     order_id: int = Path(
         ..., gt=0, description="Inbound order ID"
     ),
@@ -242,6 +243,7 @@ async def create_task_from_inbound_order(
             inbound_order_id=order_id,
             data=data,
             created_by_user_id=user_id,
+            request=request,
         )
     except task_service.InboundOrderNotFoundError as e:
         raise HTTPException(
@@ -279,6 +281,7 @@ async def create_task_from_inbound_order(
     ),
 )
 async def create_pick_task_from_outbound_order(
+    request: Request,
     order_id: int = Path(..., gt=0),
     data: PutawayTaskCreate = Body(default_factory=PutawayTaskCreate),
     current_user: dict = Depends(require_manager_or_admin),
@@ -291,6 +294,7 @@ async def create_pick_task_from_outbound_order(
                 order_id,
                 data,
                 _extract_user_id(current_user),
+                request=request,
             )
         )
     except task_service.OutboundOrderNotFoundError as error:

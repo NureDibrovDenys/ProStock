@@ -1,7 +1,8 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from httpx import request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import get_async_session
@@ -25,6 +26,7 @@ from app.warehouses.schemas import (
     WarehouseUpdate,
     ShelfContentsResponse,
 )
+
 
 router = APIRouter(prefix="/api/v1/warehouses", tags=["Warehouses"])
 
@@ -97,11 +99,17 @@ async def list_warehouses(
     description="Створює новий склад. Доступно лише адміністраторам (root / administrator).",
 )
 async def create_warehouse(
+    request: Request,
     data: WarehouseCreate,
-    _: dict = Depends(require_admin),
+    current_user: dict = Depends(require_write),
     session: AsyncSession = Depends(get_async_session),
 ) -> WarehouseResponse:
-    warehouse = await crud.create_warehouse(session, data)
+    warehouse = await crud.create_warehouse(
+        session, 
+        data,
+        user_id=current_user["id"],
+        request=request
+    )
     return _to_response(warehouse)
 
 @router.patch(
@@ -115,14 +123,19 @@ async def create_warehouse(
     ),
 )
 async def update_warehouse(
+    request: Request,
     warehouse_id: int,
     data: WarehouseUpdate,
-    _: dict = Depends(require_admin),
+    current_user: dict = Depends(require_admin),
     session: AsyncSession = Depends(get_async_session),
 ) -> WarehouseResponse:
     warehouse = await crud.get_warehouse(session, warehouse_id)
+
     if warehouse is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Склад не знайдено")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Склад не знайдено",
+        )
 
     if data.model_dump(exclude_unset=True) == {}:
         raise HTTPException(
@@ -130,7 +143,14 @@ async def update_warehouse(
             detail="Потрібно передати хоча б одне поле для оновлення",
         )
 
-    warehouse = await crud.update_warehouse(session, warehouse, data)
+    warehouse = await crud.update_warehouse(
+        session,
+        warehouse,
+        data,
+        user_id=current_user["id"],
+        request=request,
+    )
+
     return _to_response(warehouse)
 
 @router.delete(
@@ -143,14 +163,25 @@ async def update_warehouse(
     ),
 )
 async def delete_warehouse(
+    request: Request,
     warehouse_id: int,
-    _: dict = Depends(require_admin),
+    current_user: dict = Depends(require_admin),
     session: AsyncSession = Depends(get_async_session),
 ) -> None:
     warehouse = await crud.get_warehouse(session, warehouse_id)
+
     if warehouse is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Склад не знайдено")
-    await crud.delete_warehouse(session, warehouse)
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Склад не знайдено",
+        )
+
+    await crud.delete_warehouse(
+        session,
+        warehouse,
+        user_id=current_user["id"],
+        request=request,
+    )
 
 def _is_occupied(shelf, fill=None) -> bool:
     # Проведення накладних кладе товар у stock_item, але прапорець shelf.is_occupied не чіпає
@@ -433,6 +464,7 @@ async def get_shelf_contents(
     summary="Створити полицю у стелажі",
 )
 async def create_shelf(
+    request: Request,
     warehouse_id: int,
     rack_code: str,
     data: ShelfCreate,
@@ -447,7 +479,13 @@ async def create_shelf(
     if rack is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Стелаж не знайдено")
     try:
-        shelf = await crud.create_shelf(session, rack, data)
+        shelf = await crud.create_shelf(
+            session,
+            rack,
+            data,
+            user_id=current_user["id"],
+            request=request,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
     return _shelf_to_response(shelf)
@@ -458,6 +496,7 @@ async def create_shelf(
     summary="Оновити полицю",
 )
 async def update_shelf(
+    request: Request,
     warehouse_id: int,
     rack_code: str,
     shelf_id: int,
@@ -481,7 +520,14 @@ async def update_shelf(
     if shelf is None or shelf.rack_id != rack.id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Полицю не знайдено")
     try:
-        shelf = await crud.update_shelf(session, shelf, data)
+        shelf = await crud.update_shelf(
+            session,
+            shelf,
+            data,
+            rack=rack,
+            user_id=current_user["id"],
+            request=request,
+        )
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -497,6 +543,7 @@ async def update_shelf(
     summary="Видалити полицю",
 )
 async def delete_shelf(
+    request: Request,
     warehouse_id: int,
     rack_code: str,
     shelf_id: int,
@@ -515,7 +562,13 @@ async def delete_shelf(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Полицю не знайдено")
     
     try:
-        await crud.delete_shelf(session, shelf)
+        await crud.delete_shelf(
+            session,
+            shelf,
+            rack=rack,
+            user_id=current_user["id"],
+            request=request,
+        )
     except ValueError as exc:
         raise HTTPException(
         status_code=status.HTTP_409_CONFLICT,
