@@ -243,8 +243,14 @@ class DashboardResponse(BaseModel):
     zones_count: int
     fill_percent: float
 
-    operations_today: int  
+    operations_today: int
     active_tasks: int
+
+    # Зміна заповненості об'єму за останні 7 днів, у відсоткових пунктах
+    fill_change_week: float = 0.0
+    # Активні співробітники складу та ті з них, хто сьогодні працював у системі
+    employees_total: int = 0
+    on_shift: int = 0
 
     free_area_m2: float
     total_area_m2: float
