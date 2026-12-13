@@ -132,7 +132,11 @@ async def list_stock_movements(
     ),
     shelf_code: str | None = Query(
         None, min_length=1, max_length=50,
-        description="Shelf code",
+        description="Shelf code (combine with rack_code and warehouse_id to identify a shelf)",
+    ),
+    rack_code: str | None = Query(
+        None, min_length=1, max_length=30,
+        description="Rack code (within a warehouse)",
     ),
     order_id: int | None = Query(
         None, gt=0,
@@ -163,6 +167,7 @@ async def list_stock_movements(
         lpn_qr=lpn_qr,
         shelf_id=shelf_id,
         shelf_code=shelf_code,
+        rack_code=rack_code,
         order_id=order_id,
         user_id=user_id,
         movement_type=movement_type,

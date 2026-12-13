@@ -252,6 +252,7 @@ async def list_stock_movements(
     lpn_qr: str | None = None,
     shelf_id: int | None = None,
     shelf_code: str | None = None,
+    rack_code: str | None = None,
     order_id: int | None = None,
     user_id: int | None = None,
     movement_type: StockMovementType | None = None,
@@ -277,12 +278,16 @@ async def list_stock_movements(
         conditions.append(InboundOrder.id == inbound_order_id)
     if invoice_number and invoice_number.strip():
         conditions.append(InboundOrder.invoice_number == invoice_number.strip())
+    if lpn_container_id is not None:
+        conditions.append(StockMovement.lpn_container_id == lpn_container_id)
     if lpn_qr and lpn_qr.strip():
         conditions.append(LpnContainer.qr == lpn_qr.strip())
     if shelf_id is not None:
         conditions.append(StockMovement.shelf_id == shelf_id)
     if shelf_code and shelf_code.strip():
         conditions.append(Shelf.code == shelf_code.strip())
+    if rack_code and rack_code.strip():
+        conditions.append(Rack.code == rack_code.strip())
     if order_id is not None:
         conditions.append(StockMovement.order_id == order_id)
     if user_id is not None:
