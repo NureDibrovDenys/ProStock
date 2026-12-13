@@ -1,9 +1,6 @@
 
 from __future__ import annotations
 
-from urllib import request
-
-from ecdsa.util import oid_ecMQV
 from fastapi import Request
 
 from decimal import Decimal
@@ -112,7 +109,7 @@ async def post_inbound_order(
         details={
             "invoice_number": order.invoice_number,
             "warehouse_id": order.warehouse_id,
-            "containers_count": len(plan),
+            "lpn_count": len(plan),
         },
         request=request,
         commit=False,

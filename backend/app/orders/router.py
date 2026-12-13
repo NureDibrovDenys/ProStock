@@ -293,20 +293,8 @@ async def update_inbound_order(
                 ),
             )
         try:
-            canceled = await posting.cancel_posted_inbound_order(session, order)
-            await audit_crud.create_audit_log(
-                session,
-                action=AuditEventType.ORDER_CANCELLED,
-                user_id=current_user["id"],
-                entity_type=AuditEntityType.INBOUND_ORDER,
-                entity_id=canceled.id,
-                details={
-                    "invoice_number": canceled.invoice_number,
-                    "warehouse_id": canceled.warehouse_id,
-                },
-                request=request,
-                commit=True,
-            )
+            canceled = await posting.cancel_posted_inbound_order(session, order, user_id=current_user["id"], request=request)
+           
         except posting.OrderCannotBeCanceledError as e:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e)) from e
         return _to_response(await crud.get_inbound_order(session, canceled.id))
@@ -412,22 +400,9 @@ async def post_inbound_order(
     placed: list[stock_service.ShelfPlacement] = []
     try:
         posted = await posting.post_inbound_order(
-            session, order, current_user.get("id", 1), placements=placed
+            session, order, user_id=current_user["id"], placements=placed, request=request,
         )
-        await audit_crud.create_audit_log(
-            session,
-            action=AuditEventType.ORDER_POSTED,
-            user_id=current_user["id"],
-            entity_type=AuditEntityType.INBOUND_ORDER,
-            entity_id=posted.id,
-            details={
-                "invoice_number": posted.invoice_number,
-                "warehouse_id": posted.warehouse_id,
-                "lpn_count": len(placed),
-            },
-            request=request,
-            commit=True,
-        )
+       
     except posting.OrderCannotBePostedError as e:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -767,23 +742,10 @@ async def post_outbound_order(
     _check_warehouse_access(current_user, order.warehouse_id)
 
     try:
-        posted = await posting.post_outbound_order(
-            session, order, current_user.get("id", 1)
+        posted = await posting.post_inbound_order(
+            session, order, user_id=current_user["id"], request=request,
         )
-        await audit_crud.create_audit_log(
-            session,
-            action=AuditEventType.ORDER_POSTED,
-            user_id=current_user["id"],
-            entity_type=AuditEntityType.OUTBOUND_ORDER,
-            entity_id=posted.id,
-            details={
-                "invoice_number": posted.invoice_number,
-                "warehouse_id": posted.warehouse_id,
-                "items_count": len(posted.items),
-            },
-            request=request,
-            commit=True,
-        )
+       
     except posting.OrderCannotBePostedError as e:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
