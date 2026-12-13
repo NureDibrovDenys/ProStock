@@ -15,6 +15,93 @@ from app.tasks.models import WarehouseTask
 from datetime import datetime, timezone, timedelta
 from zoneinfo import ZoneInfo
 from app.logs.models import AuditLog
+from app.core.enums import UserStatus
+from app.core.units import percent, volume_m3
+from app.products.models import Product
+from app.stock.models import StockMovement
+from app.users.models import User
+
+KYIV_TZ = ZoneInfo("Europe/Kyiv")
+
+
+def _start_of_today() -> datetime:
+    """Початок поточної доби за київським часом."""
+    return datetime.now(KYIV_TZ).replace(hour=0, minute=0, second=0, microsecond=0)
+
+
+async def get_fill_change_week(
+    session: AsyncSession,
+    warehouse_id: int,
+) -> float:
+    """Зміна заповненості складу за 7 днів, у відсоткових пунктах.
+
+    Історія заповненості не зберігається, тому стан тижневої давнини
+    відновлюємо з журналу руху: прихід записано зі знаком «+», витрата
+    зі знаком «-». Об'єм тиждень тому = поточний об'єм - рух за тиждень.
+    Місткість беремо поточну (стелажі за тиждень зазвичай не змінюються).
+    """
+    capacity = await get_warehouse_capacity(session, warehouse_id)
+    total_volume = Decimal(capacity["total_volume_m3"])
+    if total_volume <= 0:
+        return 0.0
+    used_now = Decimal(capacity["used_volume_m3"])
+
+    week_ago = datetime.now(timezone.utc) - timedelta(days=7)
+    rows = (
+        await session.execute(
+            select(
+                StockMovement.quantity,
+                Product.width,
+                Product.length,
+                Product.height,
+            )
+            .join(Product, Product.id == StockMovement.product_id)
+            .where(
+                StockMovement.warehouse_id == warehouse_id,
+                StockMovement.created_at >= week_ago,
+            )
+        )
+    ).all()
+    moved_volume = sum(
+        (
+            Decimal(str(quantity)) * volume_m3(width, length, height)
+            for quantity, width, length, height in rows
+        ),
+        Decimal("0"),
+    )
+    used_week_ago = max(Decimal("0"), used_now - moved_volume)
+
+    change = percent(used_now, total_volume) - percent(used_week_ago, total_volume)
+    return round(change, 1)
+
+
+async def get_staff_counts(
+    session: AsyncSession,
+    warehouse_id: int,
+) -> tuple[int, int]:
+    """Повертає (усього активних співробітників складу, з них на зміні сьогодні).
+
+    «На зміні» - співробітник складу, який сьогодні виконав у системі хоча б
+    одну дію, що потрапила в журнал (вхід, крок завдання, проведення тощо).
+    Окремого обліку змін у системі немає.
+    """
+    employee_filter = (
+        User.warehouse_id == warehouse_id,
+        User.status == UserStatus.ACTIVE,
+    )
+    employees_total = (
+        await session.execute(select(func.count(User.id)).where(*employee_filter))
+    ).scalar_one()
+
+    on_shift = (
+        await session.execute(
+            select(func.count(func.distinct(AuditLog.user_id)))
+            .join(User, User.id == AuditLog.user_id)
+            .where(*employee_filter, AuditLog.created_at >= _start_of_today())
+        )
+    ).scalar_one()
+
+    return employees_total, on_shift
 
 
 
@@ -329,12 +416,19 @@ async def get_dashboard(
         warehouse.id,
     )
 
+    # Зміна заповненості за тиждень та персонал складу (картки фронтенду)
+    fill_change_week = await get_fill_change_week(session, warehouse.id)
+    employees_total, on_shift = await get_staff_counts(session, warehouse.id)
+
     return DashboardResponse(
         racks_count=len(racks),
         zones_count=zones_count,
         fill_percent=fill_percent,
         operations_today=operations_today,
         active_tasks=active_tasks,
+        fill_change_week=fill_change_week,
+        employees_total=employees_total,
+        on_shift=on_shift,
         free_area_m2=free_area_m2,
         total_area_m2=total_area_m2,
         updated_at=datetime.now(timezone.utc),
