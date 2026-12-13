@@ -346,6 +346,7 @@ async def test_contents_after_real_putaway(client: AsyncClient):
     token = await login(client, ADMIN)
     fixture = await create_fixture(client, token)
     supplier_id = await create_supplier(client, token)
+    invoice_number = unique("INV")
 
     created = await client.post(
         f"{API}/inbound-orders",
@@ -353,7 +354,7 @@ async def test_contents_after_real_putaway(client: AsyncClient):
         json={
             "supplier_id": supplier_id,
             "warehouse_id": fixture["warehouse_id"],
-            "invoice_number": unique("INV"),
+            "invoice_number": invoice_number,
             "expected_delivery_date": "2026-12-15T00:00:00Z",
             "items": [
                 {
@@ -398,7 +399,10 @@ async def test_contents_after_real_putaway(client: AsyncClient):
 
             assert lpn_id is not None
             assert lpn_id in containers_by_id
-            assert item["batch"] == containers_by_id[lpn_id]["qr"]
+            # Партія - номер прихідної накладної, LPN - окремим полем
+            assert item["batch"] == invoice_number
+            assert item["inbound_order_id"] == created.json()["inbound_order_id"]
+            assert item["lpn_qr"] == containers_by_id[lpn_id]["qr"]
             assert containers_by_id[lpn_id]["status"] == "stored"
 
             total += Decimal(item["quantity"])
@@ -430,6 +434,7 @@ async def test_legacy_stock_without_batch(client: AsyncClient):
 
     assert len(items) == 1
     assert items[0]["lpn_container_id"] is None
+    assert items[0]["lpn_qr"] is None
     assert items[0]["batch"] is None
     assert Decimal(items[0]["quantity"]) == Decimal("5")
 
@@ -511,10 +516,13 @@ async def test_same_product_different_batches(client: AsyncClient):
     assert items[None]["batch"] is None
     assert Decimal(items[None]["quantity"]) == Decimal("5")
 
-    assert items[first_id]["batch"] == first_qr
+    # LPN без рядка прихідної накладної - партії немає, але QR видно
+    assert items[first_id]["lpn_qr"] == first_qr
+    assert items[first_id]["batch"] is None
     assert Decimal(items[first_id]["quantity"]) == Decimal("10")
 
-    assert items[second_id]["batch"] == second_qr
+    assert items[second_id]["lpn_qr"] == second_qr
+    assert items[second_id]["batch"] is None
     assert Decimal(items[second_id]["quantity"]) == Decimal("20")
 
     assert all(

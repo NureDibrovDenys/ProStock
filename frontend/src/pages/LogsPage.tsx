@@ -1,7 +1,7 @@
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Check, ChevronLeft, ChevronRight, Download, Info, Loader, RefreshCw, Search, SearchX, X } from 'lucide-react';
 import { useMemo, useState, type ReactNode } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { toast } from 'react-toastify';
 import { ApiError } from '../api/client';
 import {
@@ -52,6 +52,7 @@ import {
   objectLabel,
   periodCaption,
   periodRange,
+  readMovementLink,
   subjectEmail,
   type PeriodPreset,
 } from '../lib/logs';
@@ -69,7 +70,9 @@ const DEFAULT_PERIOD: PeriodPreset = '7d';
 const SEARCH_MAX = 100;
 
 export function LogsPage() {
-  const [tab, setTab] = useState<Tab>('audit');
+  // З мапи складу приходять на «Рух товарів» з фільтрами в адресі (movementHistoryLink)
+  const [searchParams] = useSearchParams();
+  const [tab, setTab] = useState<Tab>(searchParams.get('tab') === 'movements' ? 'movements' : 'audit');
   const tabs = <LogTabs value={tab} onChange={setTab} />;
   return tab === 'audit' ? <AuditLogView tabs={tabs} /> : <MovementLogView tabs={tabs} />;
 }
@@ -590,15 +593,22 @@ const formatQuantity = (value: string) => {
 
 function MovementLogView({ tabs }: { tabs: ReactNode }) {
   const queryClient = useQueryClient();
-  const [preset, setPreset] = useState<PeriodPreset>(DEFAULT_PERIOD);
+  const [searchParams] = useSearchParams();
+  const [initial] = useState(() => readMovementLink(searchParams));
+  const [preset, setPreset] = useState<PeriodPreset>(initial.preset ?? DEFAULT_PERIOD);
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
   const [movementKind, setMovementKind] = useState<MovementKind | ''>('');
   // Один рядок пошуку: «LPN-…» шукає контейнер, решта - SKU (бекенд порівнює точно)
-  const [term, setTerm] = useState('');
-  const [batch, setBatch] = useState('');
+  const [term, setTerm] = useState(initial.term);
+  const [batch, setBatch] = useState(initial.batch);
   const [rack, setRack] = useState('');
-  const [shelf, setShelf] = useState('');
+  // Полиця з мапи стоїть у полі «Полиця», але шукаємо за id: коди полиць повторюються в різних
+  // стелажах. Щойно текст поля змінили - зв'язок із мапою відпадає і пошук іде за кодом.
+  const [shelfLink, setShelfLink] = useState(
+    initial.shelfId ? { id: initial.shelfId, label: initial.shelfLabel || `#${initial.shelfId}` } : null,
+  );
+  const [shelf, setShelf] = useState(shelfLink?.label ?? '');
   const debouncedTerm = useDebouncedValue(term.trim(), 350);
   const debouncedBatch = useDebouncedValue(batch.trim(), 350);
   const debouncedRack = useDebouncedValue(rack.trim(), 350);
@@ -621,9 +631,11 @@ function MovementLogView({ tabs }: { tabs: ReactNode }) {
     sku_code: debouncedTerm && !isLpn ? debouncedTerm : undefined,
     lpn_qr: isLpn ? debouncedTerm.toUpperCase() : undefined,
     invoice_number: debouncedBatch || undefined,
-    // Полиця-джерело або полиця-призначення; стелаж уточнює, бо коди полиць повторюються
-    rack_code: debouncedRack || undefined,
-    shelf_code: debouncedShelf || undefined,
+    // Полиця-джерело або полиця-призначення; стелаж уточнює, бо коди полиць повторюються.
+    // Полиця з мапи - точно за id.
+    shelf_id: shelfLink?.id,
+    rack_code: shelfLink ? undefined : debouncedRack || undefined,
+    shelf_code: shelfLink ? undefined : debouncedShelf || undefined,
   };
 
   const listQuery = useQuery({
@@ -648,8 +660,11 @@ function MovementLogView({ tabs }: { tabs: ReactNode }) {
   const activeQuery = [
     debouncedTerm && (isLpn ? `LPN «${debouncedTerm.toUpperCase()}»` : `SKU «${debouncedTerm}»`),
     debouncedBatch && `партією «${debouncedBatch}»`,
-    debouncedRack && `стелажем «${debouncedRack}»`,
-    debouncedShelf && `полицею «${debouncedShelf}»`,
+    shelfLink
+      ? `полицею «${shelfLink.label}»`
+      : [debouncedRack && `стелажем «${debouncedRack}»`, debouncedShelf && `полицею «${debouncedShelf}»`]
+          .filter(Boolean)
+          .join(', '),
   ]
     .filter(Boolean)
     .join(', ');
@@ -665,6 +680,7 @@ function MovementLogView({ tabs }: { tabs: ReactNode }) {
     setBatch('');
     setRack('');
     setShelf('');
+    setShelfLink(null);
     setPage(1);
   };
 
@@ -773,7 +789,14 @@ function MovementLogView({ tabs }: { tabs: ReactNode }) {
           placeholder="Стелаж"
           value={rack}
           maxLength={50}
-          onChange={(event) => update(setRack)(event.target.value)}
+          onChange={(event) => {
+            // Полиця з мапи прийшла як підпис («R-1 · 2»), а не код - зі зміною стелажа її знімаємо
+            if (shelfLink) {
+              setShelfLink(null);
+              setShelf('');
+            }
+            update(setRack)(event.target.value);
+          }}
           aria-label="Стелаж: точний код, звідки або куди рухався товар"
         />
 
@@ -783,7 +806,10 @@ function MovementLogView({ tabs }: { tabs: ReactNode }) {
           placeholder="Полиця (код)"
           value={shelf}
           maxLength={50}
-          onChange={(event) => update(setShelf)(event.target.value)}
+          onChange={(event) => {
+            setShelfLink(null);
+            update(setShelf)(event.target.value);
+          }}
           aria-label="Полиця: точний код, звідки або куди рухався товар"
         />
 
