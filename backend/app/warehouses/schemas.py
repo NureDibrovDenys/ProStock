@@ -226,6 +226,9 @@ class ShelfStockItemResponse(BaseModel):
     quantity: Decimal
     package_type: str
     lpn_container_id: int | None = None
+    lpn_qr: str | None = None
+    inbound_order_id: int | None = None
+    # Партія - номер прихідної накладної LPN; None для залишків без LPN.
     batch: str | None = None
 
 
@@ -239,5 +242,14 @@ class ShelfLpnResponse(BaseModel):
 class ShelfContentsResponse(BaseModel):
     shelf_id: int
     shelf_code: str
+    # Де полиця і наскільки заповнена - для екрана після сканування QR полиці.
+    rack_code: str | None = None
+    qr: str | None = None
+    status: ShelfStatus | None = None
+    inactive_reason: InactiveReason | None = None
+    volume_fill_percent: float = 0.0
+    weight_fill_percent: float = 0.0
+    used_weight_kg: float = 0.0
+    max_weight_kg: float = 0.0
     items: list[ShelfStockItemResponse]
     lpn_containers: list[ShelfLpnResponse]

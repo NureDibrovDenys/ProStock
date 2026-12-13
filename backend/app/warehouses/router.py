@@ -1,7 +1,7 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import get_async_session
@@ -425,6 +425,36 @@ async def get_shelf_contents(
         warehouse_id,
         shelf,
     )
+
+@router.get(
+    "/{warehouse_id}/shelves/contents",
+    response_model=ShelfContentsResponse,
+    summary="Вміст полиці за QR-кодом",
+    description=(
+        "Для мобільного сканера: знаходить полицю складу за QR-кодом етикетки "
+        "і повертає те саме, що й вміст полиці, разом зі стелажем і заповненістю."
+    ),
+)
+async def get_shelf_contents_by_qr(
+    warehouse_id: int,
+    qr: str = Query(..., min_length=1, max_length=100, description="QR-код полиці, напр. «RA-1»"),
+    current_user: dict = Depends(require_authenticated),
+    session: AsyncSession = Depends(get_async_session),
+) -> ShelfContentsResponse:
+    check_shelf_warehouse_access(current_user, warehouse_id)
+
+    if await crud.get_warehouse(session, warehouse_id) is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Склад не знайдено")
+
+    shelf = await shelf_contents_service.find_shelf_by_qr(session, warehouse_id, qr)
+    if shelf is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Полицю з QR-кодом «{qr.strip()}» на цьому складі не знайдено",
+        )
+
+    return await shelf_contents_service.get_shelf_contents(session, warehouse_id, shelf)
+
 
 @router.post(
     "/{warehouse_id}/racks/{rack_code}/shelves",
