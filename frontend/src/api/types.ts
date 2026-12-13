@@ -200,6 +200,38 @@ export interface ShelfInput {
 /** Тіло PATCH .../shelves/{shelf_id} - лише змінені поля (backend: ShelfUpdate, без code). */
 export type ShelfPatch = Partial<Omit<ShelfInput, 'code'>>;
 
+/** Позиція залишку на полиці: один LPN або старий залишок без контейнера. */
+export interface ShelfStockItem {
+  stock_item_id: number;
+  product_id: number;
+  product_name: string;
+  sku_code: string;
+  /** Decimal рядком, напр. "12.000". */
+  quantity: string;
+  package_type: string;
+  lpn_container_id: number | null;
+  lpn_qr: string | null;
+  inbound_order_id: number | null;
+  /** Партія - номер прихідної накладної; null для залишку без LPN. */
+  batch: string | null;
+}
+
+export interface ShelfLpn {
+  lpn_container_id: number;
+  qr: string;
+  quantity: string | null;
+  status: LpnStatus;
+}
+
+/** GET .../shelves/{shelf_id}/contents - фактичні залишки й LPN-контейнери полиці. */
+export interface ShelfContents {
+  shelf_id: number;
+  shelf_code: string;
+  items: ShelfStockItem[];
+  /** Контейнери planned / received / stored - зокрема ті, що ще не розміщені. */
+  lpn_containers: ShelfLpn[];
+}
+
 // ── Дашборд ───────────────────────────────────────────────────────────────
 
 export interface Operation {
