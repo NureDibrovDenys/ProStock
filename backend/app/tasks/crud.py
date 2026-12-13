@@ -1562,9 +1562,10 @@ async def complete_pick_step(
         session,
         task.warehouse_id,
         product_id=step.product_id,
-        package_type="box",
+        package_type=step.package_type or "box",
         shelf_id=step.target_shelf_id,
         quantity=quantity,
+        lpn_container_id=step.lpn_container_id,
         user_id=user_id,
         order_id=task.outbound_order_id,
     )
