@@ -101,7 +101,7 @@ async def list_warehouses(
 async def create_warehouse(
     request: Request,
     data: WarehouseCreate,
-    current_user: dict = Depends(require_write),
+    current_user: dict = Depends(require_admin),
     session: AsyncSession = Depends(get_async_session),
 ) -> WarehouseResponse:
     warehouse = await crud.create_warehouse(
