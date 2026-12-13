@@ -49,6 +49,7 @@ from app.products.models import Product
 from app.stock import service as stock_service
 from app.stock.models import StockItem
 
+from app.core.enums import AuditEntityType, AuditEventType
 from app.logs import crud as audit_crud
 
 router: APIRouter = APIRouter(
