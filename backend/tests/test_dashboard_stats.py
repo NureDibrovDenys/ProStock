@@ -56,7 +56,9 @@ async def _stocked_warehouse(client: AsyncClient, token: str, movements: list[tu
         ))
         for quantity, days_ago in movements:
             session.add(StockMovement(
-                product_id=product_id, shelf_id=shelf_id, warehouse_id=warehouse["warehouse_id"],
+                product_id=product_id, warehouse_id=warehouse["warehouse_id"],
+                destination_shelf_id=shelf_id if quantity > 0 else None,
+                source_shelf_id=shelf_id if quantity < 0 else None,
                 quantity=Decimal(quantity),
                 movement_type=StockMovementType.INBOUND_ORDER if quantity > 0 else StockMovementType.OUTBOUND_ORDER,
                 created_at=datetime.now(timezone.utc) - timedelta(days=days_ago),

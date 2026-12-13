@@ -506,7 +506,8 @@ async def test_plan_equals_recorded_movements(monkeypatch):
         monkeypatch, shelves, [product], [(1, Decimal("9"), "box")]
     )
 
-    assert [(p.shelf_id, p.quantity) for p in plan] == [(m.shelf_id, m.quantity) for m in movements]
+    assert [(p.shelf_id, p.quantity) for p in plan] == [(m.destination_shelf_id, m.quantity) for m in movements]
+    assert all(m.source_shelf_id is None for m in movements)
     assert [(p.shelf_id, p.quantity) for p in plan] == [(i.shelf_id, i.quantity) for i in stock_items]
     assert all(m.order_id == 99 and m.created_by_user_id == 7 for m in movements)
 
@@ -521,7 +522,9 @@ async def test_plan_does_not_depend_on_collecting_placements(monkeypatch):
     with_plan = await run_placement(monkeypatch, shelves, [product], items, with_plan=True)
     without_plan = await run_placement(monkeypatch, shelves, [product], items, with_plan=False)
 
-    assert [(m.shelf_id, m.quantity) for m in with_plan[2]] == [(m.shelf_id, m.quantity) for m in without_plan[2]]
+    assert [(m.destination_shelf_id, m.quantity) for m in with_plan[2]] == [
+        (m.destination_shelf_id, m.quantity) for m in without_plan[2]
+    ]
     assert with_plan[0] == without_plan[0]
     assert without_plan[1] == []
 
@@ -603,6 +606,8 @@ def patch_posting(monkeypatch, *, shortages=None, plan=None, status=OrderStatus.
     monkeypatch.setattr(posting.stock_service, "plan_incoming", place)
     create_lpn = AsyncMock()
     monkeypatch.setattr(posting.stock_service, "create_lpn_container", create_lpn)
+    # запис у журнал перевіряють інтеграційні тести; тут сесія — мок
+    monkeypatch.setattr(posting, "create_audit_log", AsyncMock())
     return place, create_lpn
 
 
