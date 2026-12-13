@@ -1,12 +1,16 @@
 import {
   AUDIT_ENTITY_LABELS,
   AUDIT_EVENT_LABELS,
-  MOVEMENT_TYPE_LABELS,
+  MOVEMENT_KIND,
+  MOVEMENT_KIND_LABELS,
   type AuditEventType,
   type AuditLogRow,
+  type MovementKind,
   type StockMovementRow,
+  type StockMovementType,
 } from '../api/logs';
 import type { RoleName } from '../api/types';
+import { shelfLocation } from '../components/labels/labelData';
 import { ROLE_LABELS } from '../api/users';
 
 // ── Час ──────────────────────────────────────────────────────────────────
@@ -117,6 +121,12 @@ export const EVENT_TONES: Record<AuditEventType, EventTone> = {
   order_posted: 'success',
   order_cancelled: 'danger',
   task_step_completed: 'info',
+  warehouse_created: 'olive',
+  warehouse_updated: 'olive',
+  warehouse_deleted: 'danger',
+  topology_updated: 'olive',
+  task_created: 'info',
+  stock_adjusted: 'warning',
 };
 
 const FAILED_EVENTS = new Set<AuditEventType>(['login_failed', 'account_blocked']);
@@ -149,6 +159,14 @@ export function objectLabel(row: AuditLogRow): string {
       return `Завдання #${row.entity_id ?? ''}`;
     case 'warehouse_task_step':
       return text(details.task_id) ? `Завдання #${text(details.task_id)}` : `Крок #${row.entity_id ?? ''}`;
+    case 'warehouse':
+      return `Склад ${text(details.warehouse_name) ?? text(details.name) ?? `#${row.entity_id ?? ''}`}`;
+    case 'rack':
+      return `Стелаж ${text(details.rack_code) ?? text(details.code) ?? `#${row.entity_id ?? ''}`}`;
+    case 'shelf':
+      return `Полиця ${text(details.shelf_code) ?? text(details.code) ?? `#${row.entity_id ?? ''}`}`;
+    case 'stock_item':
+      return text(details.sku_code) ? `Залишок ${text(details.sku_code)}` : `Позиція залишку #${row.entity_id ?? ''}`;
     case null:
       return subjectEmail(row) ? `Користувач ${subjectEmail(row)}` : '—';
     default:
@@ -185,6 +203,14 @@ export const FIELD_LABELS: Record<string, string> = {
   weight: 'Вага',
   description: 'Опис',
   barcode: 'Штрихкод',
+  warehouse_name: 'Склад',
+  address: 'Адреса',
+  rack_code: 'Стелаж',
+  shelf_code: 'Полиця',
+  quantity: 'Кількість',
+  invoice_number: 'Накладна',
+  lpn_qr: 'LPN',
+  reason: 'Причина',
 };
 
 const STATUS_LABELS: Record<string, string> = {
@@ -253,12 +279,14 @@ export function detailsSummary(row: AuditLogRow): string {
       return text(d.name) ?? '—';
     case 'products_imported':
       return `створено ${text(d.created) ?? 0}, оновлено ${text(d.updated) ?? 0}, помилок ${text(d.failed) ?? 0}`;
-    case 'order_posted':
-      if (text(d.lpn_count)) return `проведено, ${text(d.lpn_count)} LPN`;
+    case 'order_posted': {
+      const lpn = text(d.lpn_count) ?? text(d.containers_count);
+      if (lpn) return `проведено, ${lpn} LPN`;
       if (text(d.items_count)) return `проведено, ${text(d.items_count)} позицій`;
       return 'проведено';
+    }
     case 'order_cancelled':
-      return 'скасовано';
+      return text(d.canceled_containers) ? `скасовано, звільнено ${text(d.canceled_containers)} LPN` : 'скасовано';
     case 'task_step_completed': {
       const parts = [
         text(d.sku_code),
@@ -268,8 +296,19 @@ export function detailsSummary(row: AuditLogRow): string {
       return parts.length ? `розміщено · ${parts.join(' · ')}` : 'крок виконано';
     }
     default:
-      return '—';
+      // Події, для яких ще немає окремого опису (склад, карта, завдання, корекція):
+      // зміни, якщо є, інакше перші кілька пар «ключ: значення»
+      return changesText || genericSummary(d);
   }
+}
+
+/** До трьох простих полів details - щоб нова подія не показувалась порожнім тире. */
+function genericSummary(details: Record<string, unknown>): string {
+  const parts = Object.entries(details)
+    .filter(([key, value]) => key !== 'changes' && text(value) !== null)
+    .slice(0, 3)
+    .map(([key, value]) => `${(FIELD_LABELS[key] ?? key).toLowerCase()}: ${changeValue(key, value)}`);
+  return parts.length ? parts.join(' · ') : '—';
 }
 
 /** Куди веде «Відкрити обʼєкт»; null - для видалених обʼєктів і подій без сторінки. */
@@ -298,6 +337,16 @@ export function objectLink(row: AuditLogRow): string | null {
     case 'warehouse_task':
     case 'warehouse_task_step':
       return text(d.inbound_order_id) ? `/orders/inbound/${text(d.inbound_order_id)}/edit` : null;
+    case 'warehouse':
+      return row.action === 'warehouse_deleted' ? null : '/warehouses';
+    case 'rack': {
+      const code = text(d.rack_code) ?? text(d.code);
+      return code ? `/warehouse/racks/${encodeURIComponent(code)}` : '/warehouse';
+    }
+    case 'shelf':
+      return '/warehouse';
+    case 'stock_item':
+      return '/stock';
     default:
       return null;
   }
@@ -332,19 +381,33 @@ export function describeUserAgent(ua: string | null): string | null {
 
 export type MovementTone = 'success' | 'info' | 'warning';
 
-export const MOVEMENT_TONES: Record<StockMovementRow['movement_type'], MovementTone> = {
-  inbound_order: 'success',
-  outbound_order: 'info',
-  manual: 'warning',
+export const MOVEMENT_KIND_TONES: Record<MovementKind, MovementTone> = {
+  putaway: 'success',
+  picking: 'info',
+  correction: 'warning',
 };
 
-export const movementLabel = (type: string) => MOVEMENT_TYPE_LABELS[type as StockMovementRow['movement_type']] ?? type;
+export const movementKind = (type: StockMovementType): MovementKind | undefined => MOVEMENT_KIND[type];
 
-/** Документ руху: приймання - прихідна, відбір - вихідна накладна. */
+export const movementLabel = (type: StockMovementType) => {
+  const kind = movementKind(type);
+  return kind ? MOVEMENT_KIND_LABELS[kind] : type;
+};
+
+/** Полиця-джерело руху («R-1 · 2»), або null, якщо товар прийшов ззовні. */
+export const movementSource = (row: StockMovementRow): string | null =>
+  row.source_shelf_code ? shelfLocation(row.source_rack_code, row.source_shelf_code) : null;
+
+/** Полиця-призначення руху, або null, якщо товар пішов зі складу. */
+export const movementDestination = (row: StockMovementRow): string | null =>
+  row.destination_shelf_code ? shelfLocation(row.destination_rack_code, row.destination_shelf_code) : null;
+
+/** Документ руху: розміщення - прихідна, відбір - вихідна накладна. */
 export function movementDocumentLink(row: StockMovementRow): string | null {
   if (row.order_id === null) return null;
-  if (row.movement_type === 'inbound_order') return `/orders/inbound/${row.order_id}/edit`;
-  if (row.movement_type === 'outbound_order') return `/orders/outbound/${row.order_id}/edit`;
+  const kind = movementKind(row.movement_type);
+  if (kind === 'putaway') return `/orders/inbound/${row.order_id}/edit`;
+  if (kind === 'picking') return `/orders/outbound/${row.order_id}/edit`;
   return null;
 }
 
