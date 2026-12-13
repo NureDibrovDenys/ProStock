@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import get_async_session
@@ -70,16 +70,26 @@ async def get_warehouse_map(
     dependencies=[Depends(require_roles(*WAREHOUSE_MAP_WRITE_ROLES))],
 )
 async def save_warehouse_map(
+    request: Request,
     warehouse_id: int,
     map_data: WarehouseMapUpdateSchema,
     current_user: dict = Depends(get_current_user),
     session: AsyncSession = Depends(get_async_session),
 ):
     _check_warehouse_access(current_user, warehouse_id)
+
     try:
-        return await WarehouseMapService.save_map(session, warehouse_id, map_data)
+        return await WarehouseMapService.save_map(
+            session,
+            warehouse_id,
+            map_data,
+            user_id=current_user["id"],
+            request=request,
+        )
     except WarehouseMapNotFound:
         raise _not_found(warehouse_id)
     except (RacksWithStockRemoved, ShelvesWithStockRemoved) as e:
-        # Зміни мапи відкотить get_async_session
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e)) from e
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(e),
+        ) from e

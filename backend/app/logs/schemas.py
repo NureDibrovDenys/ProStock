@@ -46,9 +46,16 @@ class StockMovementLogRead(BaseModel):
     sku_code: str
     product_name: str
     warehouse_id: int
-    shelf_id: int
-    shelf_code: str
-    rack_code: str
+    source_shelf_id: int | None = None
+    source_shelf_code: str | None = None
+    source_rack_code: str | None = None
+    destination_shelf_id: int | None = None
+    destination_shelf_code: str | None = None
+    destination_rack_code: str | None = None
+    lpn_container_id: int | None = None
+    lpn_qr: str | None = None
+    inbound_order_id: int | None = None
+    invoice_number: str | None = None
     quantity: Decimal
     movement_type: StockMovementType
     order_id: int | None = None

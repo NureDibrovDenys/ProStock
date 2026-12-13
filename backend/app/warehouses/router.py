@@ -1,7 +1,8 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from httpx import request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import get_async_session
@@ -12,7 +13,7 @@ from app.routers.map import _check_warehouse_access
 from app.utils.security import get_current_user
 from app.warehouses import crud
 from app.warehouses.models import shelf_code_order
-from app.warehouses.services import fill_service, shelf_contents_service
+from app.warehouses.services import fill_service, shelf_contents_service, dashboard_service
 from app.warehouses.schemas import (
     RackDetailsResponse,
     RackSummaryResponse,
@@ -24,7 +25,9 @@ from app.warehouses.schemas import (
     WarehouseResponse,
     WarehouseUpdate,
     ShelfContentsResponse,
+    DashboardResponse
 )
+
 
 router = APIRouter(prefix="/api/v1/warehouses", tags=["Warehouses"])
 
@@ -32,6 +35,10 @@ require_admin = RoleChecker(*[role.value for role in ADMIN_ROLES])
 
 require_authenticated = RoleChecker(*[r.value for r in ALL_ROLES])
 require_write = RoleChecker(*[r.value for r in ADMIN_ROLES | {RoleName.WAREHOUSE_MANAGER}])
+
+require_dashboard = RoleChecker(
+    *[r.value for r in ADMIN_ROLES | {RoleName.WAREHOUSE_MANAGER}]
+)
 
 def _to_response(warehouse) -> WarehouseResponse:
     
@@ -77,6 +84,42 @@ async def get_warehouse(
     return _to_response(warehouse)
 
 @router.get(
+    "/{warehouse_id}/dashboard",
+    response_model=DashboardResponse,
+    summary="Отримати статистику дашборду складу",
+    description=(
+        "Повертає показники заповненості складу та стелажів, "
+        "загальну та вільну площу, кількість активних завдань, "
+        "операції за поточний день та останні складські операції."
+    ),
+)
+async def get_warehouse_dashboard(
+    warehouse_id: int,
+    current_user: dict = Depends(require_dashboard),
+    session: AsyncSession = Depends(get_async_session),
+) -> DashboardResponse:
+
+    # Перевіряємо доступ користувача до конкретного складу
+    _check_warehouse_access(current_user, warehouse_id)
+
+    # Перевіряємо існування складу
+    warehouse = await crud.get_warehouse(session, warehouse_id)
+
+    if warehouse is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Склад не знайдено",
+        )
+
+    # Формуємо та повертаємо статистику дашборду
+    return await dashboard_service.get_dashboard(
+        session,
+        warehouse,
+    )
+
+
+
+@router.get(
     "",
     response_model=list[WarehouseResponse],
     summary="Список складів",
@@ -97,11 +140,17 @@ async def list_warehouses(
     description="Створює новий склад. Доступно лише адміністраторам (root / administrator).",
 )
 async def create_warehouse(
+    request: Request,
     data: WarehouseCreate,
-    _: dict = Depends(require_admin),
+    current_user: dict = Depends(require_admin),
     session: AsyncSession = Depends(get_async_session),
 ) -> WarehouseResponse:
-    warehouse = await crud.create_warehouse(session, data)
+    warehouse = await crud.create_warehouse(
+        session, 
+        data,
+        user_id=current_user["id"],
+        request=request
+    )
     return _to_response(warehouse)
 
 @router.patch(
@@ -115,14 +164,19 @@ async def create_warehouse(
     ),
 )
 async def update_warehouse(
+    request: Request,
     warehouse_id: int,
     data: WarehouseUpdate,
-    _: dict = Depends(require_admin),
+    current_user: dict = Depends(require_admin),
     session: AsyncSession = Depends(get_async_session),
 ) -> WarehouseResponse:
     warehouse = await crud.get_warehouse(session, warehouse_id)
+
     if warehouse is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Склад не знайдено")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Склад не знайдено",
+        )
 
     if data.model_dump(exclude_unset=True) == {}:
         raise HTTPException(
@@ -130,7 +184,14 @@ async def update_warehouse(
             detail="Потрібно передати хоча б одне поле для оновлення",
         )
 
-    warehouse = await crud.update_warehouse(session, warehouse, data)
+    warehouse = await crud.update_warehouse(
+        session,
+        warehouse,
+        data,
+        user_id=current_user["id"],
+        request=request,
+    )
+
     return _to_response(warehouse)
 
 @router.delete(
@@ -143,14 +204,25 @@ async def update_warehouse(
     ),
 )
 async def delete_warehouse(
+    request: Request,
     warehouse_id: int,
-    _: dict = Depends(require_admin),
+    current_user: dict = Depends(require_admin),
     session: AsyncSession = Depends(get_async_session),
 ) -> None:
     warehouse = await crud.get_warehouse(session, warehouse_id)
+
     if warehouse is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Склад не знайдено")
-    await crud.delete_warehouse(session, warehouse)
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Склад не знайдено",
+        )
+
+    await crud.delete_warehouse(
+        session,
+        warehouse,
+        user_id=current_user["id"],
+        request=request,
+    )
 
 def _is_occupied(shelf, fill=None) -> bool:
     # Проведення накладних кладе товар у stock_item, але прапорець shelf.is_occupied не чіпає
@@ -433,6 +505,7 @@ async def get_shelf_contents(
     summary="Створити полицю у стелажі",
 )
 async def create_shelf(
+    request: Request,
     warehouse_id: int,
     rack_code: str,
     data: ShelfCreate,
@@ -447,7 +520,13 @@ async def create_shelf(
     if rack is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Стелаж не знайдено")
     try:
-        shelf = await crud.create_shelf(session, rack, data)
+        shelf = await crud.create_shelf(
+            session,
+            rack,
+            data,
+            user_id=current_user["id"],
+            request=request,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
     return _shelf_to_response(shelf)
@@ -458,6 +537,7 @@ async def create_shelf(
     summary="Оновити полицю",
 )
 async def update_shelf(
+    request: Request,
     warehouse_id: int,
     rack_code: str,
     shelf_id: int,
@@ -481,7 +561,14 @@ async def update_shelf(
     if shelf is None or shelf.rack_id != rack.id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Полицю не знайдено")
     try:
-        shelf = await crud.update_shelf(session, shelf, data)
+        shelf = await crud.update_shelf(
+            session,
+            shelf,
+            data,
+            rack=rack,
+            user_id=current_user["id"],
+            request=request,
+        )
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -497,6 +584,7 @@ async def update_shelf(
     summary="Видалити полицю",
 )
 async def delete_shelf(
+    request: Request,
     warehouse_id: int,
     rack_code: str,
     shelf_id: int,
@@ -515,7 +603,13 @@ async def delete_shelf(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Полицю не знайдено")
     
     try:
-        await crud.delete_shelf(session, shelf)
+        await crud.delete_shelf(
+            session,
+            shelf,
+            rack=rack,
+            user_id=current_user["id"],
+            request=request,
+        )
     except ValueError as exc:
         raise HTTPException(
         status_code=status.HTTP_409_CONFLICT,

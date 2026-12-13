@@ -215,6 +215,7 @@ def _queue_record_to_response(
     ),
 )
 async def create_task_from_inbound_order(
+    request: Request,
     order_id: int = Path(
         ..., gt=0, description="Inbound order ID"
     ),
@@ -242,6 +243,7 @@ async def create_task_from_inbound_order(
             inbound_order_id=order_id,
             data=data,
             created_by_user_id=user_id,
+            request=request,
         )
     except task_service.InboundOrderNotFoundError as e:
         raise HTTPException(
@@ -279,6 +281,7 @@ async def create_task_from_inbound_order(
     ),
 )
 async def create_pick_task_from_outbound_order(
+    request: Request,
     order_id: int = Path(..., gt=0),
     data: PutawayTaskCreate = Body(default_factory=PutawayTaskCreate),
     current_user: dict = Depends(require_manager_or_admin),
@@ -291,6 +294,7 @@ async def create_pick_task_from_outbound_order(
                 order_id,
                 data,
                 _extract_user_id(current_user),
+                request=request,
             )
         )
     except task_service.OutboundOrderNotFoundError as error:
@@ -735,35 +739,40 @@ async def complete_step(
                 _extract_user_id(current_user),
                 data.actual_quantity,
             )
-            completed_step:  WarehouseTaskStep | None = next(
-                (s for s in task.steps if s.id == step_id),
-                None
-            )
+         #отримуємо інформацію про заверешений крок   
+        completed_step:  WarehouseTaskStep | None = next(
+            (s for s in task.steps if s.id == step_id),
+            None
+        )
             
-            lpn_value: str | None = None
-            if completed_step and completed_step.lpn_container:
-                lpn_value = getattr(completed_step.lpn_container, "qr", None)
-            
-            await audit_crud.create_audit_log(
-                session,
-                action=AuditEventType.TASK_STEP_COMPLETED,
-                user_id=_extract_user_id(current_user),
-                entity_type=AuditEntityType.WAREHOUSE_TASK_STEP,
-                entity_id=step_id,
-                details={
-                    "task_id": task.id,
-                    "inbound_order_id": task.inbound_order_id,
-                    "product_id": completed_step.product_id if completed_step else None,
-                    "sku_code": completed_step.product.sku_code if completed_step else None,
-                    "target_shelf_id": completed_step.target_shelf_id if completed_step else None,
-                    "lpn_container_id": completed_step.lpn_container_id if completed_step else None,
-                    "lpn_qr": lpn_value,
-                    "quantity": str(completed_step.actual_quantity) if completed_step else None,
-                    "task_status": task.task_status.value,
-                },
-                request=request,
-                commit=True,
-            )
+        lpn_value: str | None = None
+        if completed_step and completed_step.lpn_container:
+            lpn_value = getattr(completed_step.lpn_container, "qr", None)
+        
+        #записуємо успішне завершення складської операції
+        await audit_crud.create_audit_log(
+            session,
+            action=AuditEventType.TASK_STEP_COMPLETED,
+            user_id=_extract_user_id(current_user),
+            entity_type=AuditEntityType.WAREHOUSE_TASK_STEP,
+            entity_id=step_id,
+            details={
+                "task_id": task.id,
+                # Дашборд складу відбирає операції за warehouse_id і підписує їх за task_type
+                "warehouse_id": task.warehouse_id,
+                "task_type": task.task_type.value,
+                "inbound_order_id": task.inbound_order_id,
+                "product_id": completed_step.product_id if completed_step else None,
+                "sku_code": completed_step.product.sku_code if completed_step else None,
+                "target_shelf_id": completed_step.target_shelf_id if completed_step else None,
+                "lpn_container_id": completed_step.lpn_container_id if completed_step else None,
+                "lpn_qr": lpn_value,
+                "quantity": str(completed_step.actual_quantity) if completed_step else None,
+                "task_status": task.task_status.value,
+            },
+            request=request,
+            commit=True,
+        )
     except task_service.StepNotFoundError as error:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
