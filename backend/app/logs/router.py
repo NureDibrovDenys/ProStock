@@ -128,11 +128,27 @@ async def list_stock_movements(
     ),
     shelf_id: int | None = Query(
         None, gt=0,
-        description="Shelf ID",
+        description="Source or destination shelf ID",
     ),
     shelf_code: str | None = Query(
         None, min_length=1, max_length=50,
-        description="Shelf code",
+        description="Source or destination shelf code",
+    ),
+    source_shelf_id: int | None = Query(
+        None, gt=0,
+        description="Source shelf ID",
+    ),
+    source_shelf_code: str | None = Query(
+        None, min_length=1, max_length=50,
+        description="Source shelf code",
+    ),
+    destination_shelf_id: int | None = Query(
+        None, gt=0,
+        description="Destination shelf ID",
+    ),
+    destination_shelf_code: str | None = Query(
+        None, min_length=1, max_length=50,
+        description="Destination shelf code",
     ),
     order_id: int | None = Query(
         None, gt=0,
@@ -144,7 +160,7 @@ async def list_stock_movements(
     ),
     movement_type: StockMovementType | None = Query(
         None,
-        description="Stock movement type",
+        description="Stock movement type (putaway, picking, correction)",
     ),
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
@@ -163,6 +179,10 @@ async def list_stock_movements(
         lpn_qr=lpn_qr,
         shelf_id=shelf_id,
         shelf_code=shelf_code,
+        source_shelf_id=source_shelf_id,
+        source_shelf_code=source_shelf_code,
+        destination_shelf_id=destination_shelf_id,
+        destination_shelf_code=destination_shelf_code,
         order_id=order_id,
         user_id=user_id,
         movement_type=movement_type,
