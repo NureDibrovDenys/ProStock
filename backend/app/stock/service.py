@@ -841,6 +841,7 @@ async def store_on_shelf(
     lpn_container_id: int,
     user_id: int | None = None,
     order_id: int | None = None,
+    source_shelf_id: int | None = None,
 ) -> None:
     """Зараховує товар LPN на полицю окремим записом залишку."""
 
@@ -855,6 +856,7 @@ async def store_on_shelf(
         user_id=user_id,
         order_id=order_id,
         lpn_container_id=lpn_container_id,
+        source_shelf_id=source_shelf_id,
     )
 
     await session.flush()
@@ -892,6 +894,7 @@ async def place_incoming(
             quantity=take.quantity,
             user_id=user_id,
             order_id=order_id,
+            source_shelf_id=None,
         )
         if placements is not None:
             placements.append(_to_placement(take))
