@@ -786,6 +786,7 @@ def _put_on_shelf(
     user_id: int | None,
     order_id: int | None,
     lpn_container_id: int | None = None,
+    source_shelf_id: int | None = None,
 ) -> None:
     """Додає кількість на полицю і пише рух приходу; ``existing`` - уже завантажені залишки."""
 
@@ -817,8 +818,10 @@ def _put_on_shelf(
     session.add(
         StockMovement(
             product_id=product_id,
-            shelf_id=shelf_id,
+            source_shelf_id=source_shelf_id,
+            destination_shelf_id=shelf_id,
             warehouse_id=warehouse_id,
+            lpn_container_id=lpn_container_id,
             quantity=quantity,
             movement_type=StockMovementType.INBOUND_ORDER,
             order_id=order_id,
@@ -838,6 +841,7 @@ async def store_on_shelf(
     lpn_container_id: int,
     user_id: int | None = None,
     order_id: int | None = None,
+    source_shelf_id: int | None = None,
 ) -> None:
     """Зараховує товар LPN на полицю окремим записом залишку."""
 
@@ -852,6 +856,7 @@ async def store_on_shelf(
         user_id=user_id,
         order_id=order_id,
         lpn_container_id=lpn_container_id,
+        source_shelf_id=source_shelf_id,
     )
 
     await session.flush()
@@ -889,6 +894,7 @@ async def place_incoming(
             quantity=take.quantity,
             user_id=user_id,
             order_id=order_id,
+            source_shelf_id=None,
         )
         if placements is not None:
             placements.append(_to_placement(take))
@@ -977,8 +983,10 @@ async def remove_outgoing(
             session.add(
                 StockMovement(
                     product_id=product_id,
-                    shelf_id=stock_item.shelf_id,
+                    source_shelf_id=stock_item.shelf_id,
+                    destination_shelf_id=None,
                     warehouse_id=warehouse_id,
+                    lpn_container_id=stock_item.lpn_container_id,
                     quantity=-take,
                     movement_type=StockMovementType.OUTBOUND_ORDER,
                     order_id=order_id,
@@ -1060,6 +1068,7 @@ async def pick_from_shelf(
     package_type: str,
     shelf_id: int,
     quantity: Decimal,
+    lpn_container_id: int | None = None,
     user_id: int | None = None,
     order_id: int | None = None,
 ) -> Decimal:
@@ -1070,14 +1079,20 @@ async def pick_from_shelf(
     """
 
     requested: Decimal = Decimal(str(quantity))
+    conditions = [
+        StockItem.warehouse_id == warehouse_id,
+        StockItem.product_id == product_id,
+        StockItem.package_type == package_type,
+        StockItem.shelf_id == shelf_id,
+    ]
+    if lpn_container_id is not None:
+        conditions.append(StockItem.lpn_container_id == lpn_container_id)
+    
     stock_item: StockItem | None = await session.scalar(
         select(StockItem)
-        .where(
-            StockItem.warehouse_id == warehouse_id,
-            StockItem.product_id == product_id,
-            StockItem.package_type == package_type,
-            StockItem.shelf_id == shelf_id,
-        )
+        .where(*conditions)
+        .order_by(StockItem.created_at, StockItem.id)
+        .limit(1)
         .with_for_update()
         .execution_options(populate_existing=True)
     )
@@ -1105,8 +1120,10 @@ async def pick_from_shelf(
     session.add(
         StockMovement(
             product_id=product_id,
-            shelf_id=shelf_id,
+            source_shelf_id=shelf_id,
+            destination_shelf_id=None,
             warehouse_id=warehouse_id,
+            lpn_container_id=stock_item.lpn_container_id,
             quantity=-requested,
             movement_type=StockMovementType.OUTBOUND_ORDER,
             order_id=order_id,
@@ -1114,3 +1131,48 @@ async def pick_from_shelf(
         )
     )
     return requested
+
+
+def record_stock_correction(
+    session: AsyncSession,
+    *,
+    warehouse_id: int,
+    product_id: int,
+    shelf_id: int,
+    quantity_delta: Decimal,
+    lpn_container_id: int | None = None,
+    user_id: int | None = None,
+    source_shelf_id: int | None = None,
+    destination_shelf_id: int | None = None,
+) -> StockMovement:
+    """Фіксує рух типу «корекція» у журналі руху товарів.
+
+    Якщо явно не передані полиця-джерело чи полиця-призначення, визначає їх
+    за знаком ``quantity_delta``: списання -> source_shelf_id,
+    оприбуткування -> destination_shelf_id.
+    """
+    delta: Decimal = Decimal(str(quantity_delta))
+    if delta == ZERO:
+        raise ValueError("Зміна кількості під час корекції не може дорівнювати нулю")
+
+    resolved_source: int | None = source_shelf_id
+    resolved_destination: int | None = destination_shelf_id
+    if resolved_source is None and resolved_destination is None:
+        if delta < ZERO:
+            resolved_source = shelf_id
+        else:
+            resolved_destination = shelf_id
+
+    movement = StockMovement(
+        product_id=product_id,
+        source_shelf_id=resolved_source,
+        destination_shelf_id=resolved_destination,
+        warehouse_id=warehouse_id,
+        lpn_container_id=lpn_container_id,
+        quantity=delta,
+        movement_type=StockMovementType.CORRECTION,
+        order_id=None,
+        created_by_user_id=user_id,
+    )
+    session.add(movement)
+    return movement

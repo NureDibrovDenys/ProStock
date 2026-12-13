@@ -7,13 +7,14 @@ from typing import Any
 from fastapi import Request
 from sqlalchemy import Select, and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import aliased, selectinload
 
 from app.core.enums import AuditEventType, AuditEntityType, StockMovementType
 from app.logs.models import AuditLog
 from app.products.models import Product
-from app.stock.models import StockMovement
+from app.stock.models import StockMovement, LpnContainer
 from app.users.models import User
+from app.orders.models import InboundOrder, InboundOrderItem
 from app.warehouses.models import Rack, Shelf
 
 _SENSITIVE_KEYS: frozenset[str] = frozenset({
@@ -245,7 +246,17 @@ async def list_stock_movements(
     warehouse_id: int | None = None,
     product_id: int | None = None,
     sku_code: str | None = None,
+    inbound_order_id: int | None = None,
+    invoice_number: str | None = None,
+    lpn_container_id: int | None = None,
+    lpn_qr: str | None = None,
     shelf_id: int | None = None,
+    shelf_code: str | None = None,
+    source_shelf_id: int | None = None,
+    source_shelf_code: str | None = None,
+    destination_shelf_id: int | None = None,
+    destination_shelf_code: str | None = None,
+    rack_code: str | None = None,
     order_id: int | None = None,
     user_id: int | None = None,
     movement_type: StockMovementType | None = None,
@@ -255,6 +266,11 @@ async def list_stock_movements(
     """
     Detailed log of the movement of product units and batches between shelves.
     """
+    source_shelf = aliased(Shelf, name="source_shelf")
+    source_rack = aliased(Rack, name="source_rack")
+    destination_shelf = aliased(Shelf, name="destination_shelf")
+    destination_rack = aliased(Rack, name="destination_rack")
+
     conditions: list = []
 
     if date_from is not None:
@@ -267,8 +283,66 @@ async def list_stock_movements(
         conditions.append(StockMovement.product_id == product_id)
     if sku_code and sku_code.strip():
         conditions.append(Product.sku_code == sku_code.strip())
+    if inbound_order_id is not None:
+        conditions.append(InboundOrder.id == inbound_order_id)
+    if invoice_number and invoice_number.strip():
+        conditions.append(InboundOrder.invoice_number == invoice_number.strip())
+    if lpn_container_id is not None:
+        conditions.append(StockMovement.lpn_container_id == lpn_container_id)
+    if lpn_qr and lpn_qr.strip():
+        conditions.append(LpnContainer.qr == lpn_qr.strip())
+
+    if source_shelf_id is not None:
+        conditions.append(StockMovement.source_shelf_id == source_shelf_id)
+    if source_shelf_code and source_shelf_code.strip():
+        conditions.append(source_shelf.code == source_shelf_code.strip())
+    if destination_shelf_id is not None:
+        conditions.append(StockMovement.destination_shelf_id == destination_shelf_id)
+    if destination_shelf_code and destination_shelf_code.strip():
+        conditions.append(destination_shelf.code == destination_shelf_code.strip())
+
+   # Загальна фільтрація за полицею та стелажем.
+    # Усі параметри повинні відповідати одному місцю зберігання:
+    # або джерелу, або призначенню.
+
+    source_conditions: list = []
+    destination_conditions: list = []
+
     if shelf_id is not None:
-        conditions.append(StockMovement.shelf_id == shelf_id)
+        source_conditions.append(
+            StockMovement.source_shelf_id == shelf_id
+        )
+        destination_conditions.append(
+            StockMovement.destination_shelf_id == shelf_id
+        )
+
+    if shelf_code and shelf_code.strip():
+        clean_shelf_code = shelf_code.strip()
+
+        source_conditions.append(
+            source_shelf.code == clean_shelf_code
+        )
+        destination_conditions.append(
+            destination_shelf.code == clean_shelf_code
+        )
+
+    if rack_code and rack_code.strip():
+        clean_rack_code = rack_code.strip()
+
+        source_conditions.append(
+            source_rack.code == clean_rack_code
+        )
+        destination_conditions.append(
+            destination_rack.code == clean_rack_code
+        )
+
+    if source_conditions:
+        conditions.append(
+            or_(
+                and_(*source_conditions),
+                and_(*destination_conditions),
+            )
+        )
     if order_id is not None:
         conditions.append(StockMovement.order_id == order_id)
     if user_id is not None:
@@ -283,9 +357,16 @@ async def list_stock_movements(
             Product.sku_code,
             Product.name,
             StockMovement.warehouse_id,
-            StockMovement.shelf_id,
-            Shelf.code,
-            Rack.code,
+            StockMovement.source_shelf_id,
+            source_shelf.code,
+            source_rack.code,
+            StockMovement.destination_shelf_id,
+            destination_shelf.code,
+            destination_rack.code,
+            StockMovement.lpn_container_id,
+            LpnContainer.qr,
+            InboundOrder.id,
+            InboundOrder.invoice_number,
             StockMovement.quantity,
             StockMovement.movement_type,
             StockMovement.order_id,
@@ -297,19 +378,39 @@ async def list_stock_movements(
         )
         .join(
             Product,
-            StockMovement.product_id == Product.id
+            StockMovement.product_id == Product.id,
         )
-        .join(
-            Shelf,
-            StockMovement.shelf_id == Shelf.id
+        .outerjoin(
+            source_shelf,
+            StockMovement.source_shelf_id == source_shelf.id,
         )
-        .join(
-            Rack,
-            Shelf.rack_id == Rack.id
+        .outerjoin(
+            source_rack,
+            source_shelf.rack_id == source_rack.id,
+        )
+        .outerjoin(
+            destination_shelf,
+            StockMovement.destination_shelf_id == destination_shelf.id,
+        )
+        .outerjoin(
+            destination_rack,
+            destination_shelf.rack_id == destination_rack.id,
+        )
+        .outerjoin(
+            LpnContainer,
+            StockMovement.lpn_container_id == LpnContainer.id,
+        )
+        .outerjoin(
+            InboundOrderItem,
+            LpnContainer.inbound_order_item_id == InboundOrderItem.id,
+        )
+        .outerjoin(
+            InboundOrder,
+            InboundOrderItem.inbound_order_id == InboundOrder.id,
         )
         .outerjoin(
             User,
-            StockMovement.created_by_user_id == User.id
+            StockMovement.created_by_user_id == User.id,
         )
     )
 
@@ -340,16 +441,23 @@ async def list_stock_movements(
             "sku_code": row[2],
             "product_name": row[3],
             "warehouse_id": row[4],
-            "shelf_id": row[5],
-            "shelf_code": row[6],
-            "rack_code": row[7],
-            "quantity": row[8],
-            "movement_type": row[9],
-            "order_id": row[10],
-            "created_by_user_id": row[11],
-            "user_email": row[12],
-            "user_full_name": f"{row[13]} {row[14]}".strip() if row[13] else None,
-            "created_at": row[15],
+            "source_shelf_id": row[5],
+            "source_shelf_code": row[6],
+            "source_rack_code": row[7],
+            "destination_shelf_id": row[8],
+            "destination_shelf_code": row[9],
+            "destination_rack_code": row[10],
+            "lpn_container_id": row[11],
+            "lpn_qr": row[12],
+            "inbound_order_id": row[13],
+            "invoice_number": row[14],
+            "quantity": row[15],
+            "movement_type": row[16],
+            "order_id": row[17],
+            "created_by_user_id": row[18],
+            "user_email": row[19],
+            "user_full_name": f"{row[20]} {row[21]}".strip() if row[20] else None,
+            "created_at": row[22],
         }
         for row in rows
     ]

@@ -3,8 +3,10 @@ from __future__ import annotations
 
 from datetime import datetime
 from enum import Enum
+from decimal import Decimal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from typing import Annotated
 
 
 class StockAvailability(str, Enum):
@@ -95,3 +97,25 @@ class StockBatchOption(StockBatchRef):
 
     supplier_name: str | None
     received_at: datetime | None
+
+
+class StockAdjustmentCreate(BaseModel):
+    """Абсолютна фактична кількість наявної позиції після інвентаризації."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    expected_quantity: Decimal = Field(gt=0, max_digits=12, decimal_places=3)
+    new_quantity: Decimal = Field(ge=0, max_digits=10, decimal_places=2)
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+
+
+class StockAdjustmentResponse(BaseModel):
+    stock_item_id: int
+    movement_id: int
+    warehouse_id: int
+    product_id: int
+    shelf_id: int
+    lpn_container_id: int | None
+    quantity_before: Decimal
+    quantity_after: Decimal
+    quantity_delta: Decimal
