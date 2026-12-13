@@ -82,6 +82,9 @@ class StockMovementType(str, Enum):
     INBOUND_ORDER = "inbound_order"  # приймання за прихідною накладною
     OUTBOUND_ORDER = "outbound_order"  # відвантаження за вихідною накладною
     MANUAL = "manual"  # ручна корекція залишку
+    PUTAWAY = "putaway"  # розміщення товару на полицю
+    PICKING = "picking"  # відбір товару з полиці
+    CORRECTION = "correction"  # корекція залишку
 
 
 class OrderType(str, Enum):

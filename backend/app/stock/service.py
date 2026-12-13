@@ -786,6 +786,7 @@ def _put_on_shelf(
     user_id: int | None,
     order_id: int | None,
     lpn_container_id: int | None = None,
+    source_shelf_id: int | None = None,
 ) -> None:
     """Додає кількість на полицю і пише рух приходу; ``existing`` - уже завантажені залишки."""
 
@@ -817,7 +818,8 @@ def _put_on_shelf(
     session.add(
         StockMovement(
             product_id=product_id,
-            shelf_id=shelf_id,
+            source_shelf_id=source_shelf_id,
+            destination_shelf_id=shelf_id,
             warehouse_id=warehouse_id,
             lpn_container_id=lpn_container_id,
             quantity=quantity,
@@ -978,7 +980,8 @@ async def remove_outgoing(
             session.add(
                 StockMovement(
                     product_id=product_id,
-                    shelf_id=stock_item.shelf_id,
+                    source_shelf_id=stock_item.shelf_id,
+                    destination_shelf_id=None,
                     warehouse_id=warehouse_id,
                     lpn_container_id=stock_item.lpn_container_id,
                     quantity=-take,
@@ -1114,7 +1117,8 @@ async def pick_from_shelf(
     session.add(
         StockMovement(
             product_id=product_id,
-            shelf_id=shelf_id,
+            source_shelf_id=shelf_id,
+            destination_shelf_id=None,
             warehouse_id=warehouse_id,
             lpn_container_id=stock_item.lpn_container_id,
             quantity=-requested,
@@ -1124,3 +1128,48 @@ async def pick_from_shelf(
         )
     )
     return requested
+
+
+def record_stock_correction(
+    session: AsyncSession,
+    *,
+    warehouse_id: int,
+    product_id: int,
+    shelf_id: int,
+    quantity_delta: Decimal,
+    lpn_container_id: int | None = None,
+    user_id: int | None = None,
+    source_shelf_id: int | None = None,
+    destination_shelf_id: int | None = None,
+) -> StockMovement:
+    """Фіксує рух типу «корекція» у журналі руху товарів.
+
+    Якщо явно не передані полиця-джерело чи полиця-призначення, визначає їх
+    за знаком ``quantity_delta``: списання -> source_shelf_id,
+    оприбуткування -> destination_shelf_id.
+    """
+    delta: Decimal = Decimal(str(quantity_delta))
+    if delta == ZERO:
+        raise ValueError("Зміна кількості під час корекції не може дорівнювати нулю")
+
+    resolved_source: int | None = source_shelf_id
+    resolved_destination: int | None = destination_shelf_id
+    if resolved_source is None and resolved_destination is None:
+        if delta < ZERO:
+            resolved_source = shelf_id
+        else:
+            resolved_destination = shelf_id
+
+    movement = StockMovement(
+        product_id=product_id,
+        source_shelf_id=resolved_source,
+        destination_shelf_id=resolved_destination,
+        warehouse_id=warehouse_id,
+        lpn_container_id=lpn_container_id,
+        quantity=delta,
+        movement_type=StockMovementType.CORRECTION,
+        order_id=None,
+        created_by_user_id=user_id,
+    )
+    session.add(movement)
+    return movement
