@@ -1,7 +1,7 @@
 .layout {
   flex: 1;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 276px;
+  grid-template-columns: minmax(0, 1fr) 320px;
   align-items: start;
   gap: 24px;
 }
@@ -27,6 +27,12 @@
   color: var(--color-muted);
   text-align: center;
   pointer-events: none;
+}
+
+.side {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
 }
 
 .legend {

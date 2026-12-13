@@ -393,6 +393,42 @@ export function movementDocumentLink(row: StockMovementRow): string | null {
   return null;
 }
 
+/** Фільтри «Руху товарів», які можна передати в журнал через адресу. */
+export interface MovementLinkFilters {
+  /** SKU або QR LPN («LPN-…») - як у рядку пошуку журналу. */
+  term?: string | null;
+  /** Номер прихідної накладної. */
+  batch?: string | null;
+  shelfId?: number | null;
+  /** Підпис полиці для чипа фільтра, напр. «A · 3». */
+  shelfLabel?: string | null;
+}
+
+/** Посилання на вкладку «Рух товарів» з фільтрами за весь час - для переходу з мапи. */
+export function movementHistoryLink({ term, batch, shelfId, shelfLabel }: MovementLinkFilters): string {
+  const params = new URLSearchParams({ tab: 'movements', period: 'all' });
+  if (term) params.set('q', term);
+  if (batch) params.set('batch', batch);
+  if (shelfId) {
+    params.set('shelf_id', String(shelfId));
+    if (shelfLabel) params.set('shelf', shelfLabel);
+  }
+  return `/logs?${params.toString()}`;
+}
+
+/** Зворотне до movementHistoryLink: початкові фільтри журналу з адреси. */
+export function readMovementLink(params: URLSearchParams) {
+  const shelfId = Number(params.get('shelf_id'));
+  const period = params.get('period');
+  return {
+    term: params.get('q') ?? '',
+    batch: params.get('batch') ?? '',
+    shelfId: Number.isInteger(shelfId) && shelfId > 0 ? shelfId : null,
+    shelfLabel: params.get('shelf') ?? '',
+    preset: period && period in PERIOD_LABELS && period !== 'custom' ? (period as PeriodPreset) : null,
+  };
+}
+
 // ── CSV ──────────────────────────────────────────────────────────────────
 
 const FORMULA_PREFIXES = ['=', '+', '-', '@', '\t', '\r'];

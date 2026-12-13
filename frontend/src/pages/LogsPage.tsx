@@ -1,7 +1,7 @@
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Check, ChevronLeft, ChevronRight, Download, Info, Loader, RefreshCw, Search, SearchX, X } from 'lucide-react';
 import { useMemo, useState, type ReactNode } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { toast } from 'react-toastify';
 import { ApiError } from '../api/client';
 import {
@@ -50,6 +50,7 @@ import {
   objectLabel,
   periodCaption,
   periodRange,
+  readMovementLink,
   subjectEmail,
   type PeriodPreset,
 } from '../lib/logs';
@@ -67,7 +68,9 @@ const DEFAULT_PERIOD: PeriodPreset = '7d';
 const SEARCH_MAX = 100;
 
 export function LogsPage() {
-  const [tab, setTab] = useState<Tab>('audit');
+  // З мапи складу приходять на «Рух товарів» з фільтрами в адресі (movementHistoryLink)
+  const [searchParams] = useSearchParams();
+  const [tab, setTab] = useState<Tab>(searchParams.get('tab') === 'movements' ? 'movements' : 'audit');
   const tabs = <LogTabs value={tab} onChange={setTab} />;
   return tab === 'audit' ? <AuditLogView tabs={tabs} /> : <MovementLogView tabs={tabs} />;
 }
@@ -588,14 +591,20 @@ const formatQuantity = (value: string) => {
 
 function MovementLogView({ tabs }: { tabs: ReactNode }) {
   const queryClient = useQueryClient();
-  const [preset, setPreset] = useState<PeriodPreset>(DEFAULT_PERIOD);
+  const [searchParams] = useSearchParams();
+  const [initial] = useState(() => readMovementLink(searchParams));
+  const [preset, setPreset] = useState<PeriodPreset>(initial.preset ?? DEFAULT_PERIOD);
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
   const [movementType, setMovementType] = useState<StockMovementType | ''>('');
   // Один рядок пошуку: «LPN-…» шукає контейнер, решта - SKU (бекенд порівнює точно)
-  const [term, setTerm] = useState('');
-  const [batch, setBatch] = useState('');
+  const [term, setTerm] = useState(initial.term);
+  const [batch, setBatch] = useState(initial.batch);
   const [shelf, setShelf] = useState('');
+  // Полиця з мапи: коди полиць повторюються в різних стелажах, тож фільтр - за id, а підпис - для чипа
+  const [shelfLink, setShelfLink] = useState(
+    initial.shelfId ? { id: initial.shelfId, label: initial.shelfLabel || `#${initial.shelfId}` } : null,
+  );
   const debouncedTerm = useDebouncedValue(term.trim(), 350);
   const debouncedBatch = useDebouncedValue(batch.trim(), 350);
   const debouncedShelf = useDebouncedValue(shelf.trim(), 350);
@@ -618,6 +627,7 @@ function MovementLogView({ tabs }: { tabs: ReactNode }) {
     lpn_qr: isLpn ? debouncedTerm.toUpperCase() : undefined,
     invoice_number: debouncedBatch || undefined,
     shelf_code: debouncedShelf || undefined,
+    shelf_id: shelfLink?.id,
   };
 
   const listQuery = useQuery({
@@ -636,11 +646,14 @@ function MovementLogView({ tabs }: { tabs: ReactNode }) {
   const manualQuery = useQuery(countQuery('manual', { movement_type: 'manual' }));
 
   const data = listQuery.data;
-  const hasFilters = Boolean(term.trim() || batch.trim() || shelf.trim() || movementType || preset !== DEFAULT_PERIOD);
+  const hasFilters = Boolean(
+    term.trim() || batch.trim() || shelf.trim() || shelfLink || movementType || preset !== DEFAULT_PERIOD,
+  );
   const activeQuery = [
     debouncedTerm && (isLpn ? `LPN «${debouncedTerm.toUpperCase()}»` : `SKU «${debouncedTerm}»`),
     debouncedBatch && `партією «${debouncedBatch}»`,
     debouncedShelf && `полицею «${debouncedShelf}»`,
+    shelfLink && `полицею «${shelfLink.label}»`,
   ]
     .filter(Boolean)
     .join(', ');
@@ -655,6 +668,7 @@ function MovementLogView({ tabs }: { tabs: ReactNode }) {
     setTerm('');
     setBatch('');
     setShelf('');
+    setShelfLink(null);
     setPage(1);
   };
 
@@ -787,6 +801,16 @@ function MovementLogView({ tabs }: { tabs: ReactNode }) {
         />
 
         <div className={styles.filtersEnd}>
+          {shelfLink && (
+            <button
+              type="button"
+              className={styles.resetChip}
+              onClick={() => update(setShelfLink)(null)}
+              aria-label={`Прибрати фільтр за полицею ${shelfLink.label}`}
+            >
+              Полиця {shelfLink.label} <X size={12} aria-hidden />
+            </button>
+          )}
           {hasFilters && (
             <button type="button" className={styles.resetChip} onClick={resetFilters}>
               Скинути фільтри
