@@ -1,7 +1,8 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from httpx import request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import get_async_session
@@ -25,6 +26,7 @@ from app.warehouses.schemas import (
     WarehouseUpdate,
     ShelfContentsResponse,
 )
+from backend.app.routers.auth import current_user
 
 router = APIRouter(prefix="/api/v1/warehouses", tags=["Warehouses"])
 
@@ -98,10 +100,15 @@ async def list_warehouses(
 )
 async def create_warehouse(
     data: WarehouseCreate,
-    _: dict = Depends(require_admin),
+    current_use: dict = Depends(require_write),
     session: AsyncSession = Depends(get_async_session),
 ) -> WarehouseResponse:
-    warehouse = await crud.create_warehouse(session, data)
+    warehouse = await crud.create_warehouse(
+        session, 
+        data,
+        user_id=current_user["id"],
+        request=request
+    )
     return _to_response(warehouse)
 
 @router.patch(
@@ -115,14 +122,19 @@ async def create_warehouse(
     ),
 )
 async def update_warehouse(
+    request: Request,
     warehouse_id: int,
     data: WarehouseUpdate,
-    _: dict = Depends(require_admin),
+    current_user: dict = Depends(require_admin),
     session: AsyncSession = Depends(get_async_session),
 ) -> WarehouseResponse:
     warehouse = await crud.get_warehouse(session, warehouse_id)
+
     if warehouse is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Склад не знайдено")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Склад не знайдено",
+        )
 
     if data.model_dump(exclude_unset=True) == {}:
         raise HTTPException(
@@ -130,7 +142,14 @@ async def update_warehouse(
             detail="Потрібно передати хоча б одне поле для оновлення",
         )
 
-    warehouse = await crud.update_warehouse(session, warehouse, data)
+    warehouse = await crud.update_warehouse(
+        session,
+        warehouse,
+        data,
+        user_id=current_user["id"],
+        request=request,
+    )
+
     return _to_response(warehouse)
 
 @router.delete(
@@ -143,14 +162,25 @@ async def update_warehouse(
     ),
 )
 async def delete_warehouse(
+    request: Request,
     warehouse_id: int,
-    _: dict = Depends(require_admin),
+    current_user: dict = Depends(require_admin),
     session: AsyncSession = Depends(get_async_session),
 ) -> None:
     warehouse = await crud.get_warehouse(session, warehouse_id)
+
     if warehouse is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Склад не знайдено")
-    await crud.delete_warehouse(session, warehouse)
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Склад не знайдено",
+        )
+
+    await crud.delete_warehouse(
+        session,
+        warehouse,
+        user_id=current_user["id"],
+        request=request,
+    )
 
 def _is_occupied(shelf, fill=None) -> bool:
     # Проведення накладних кладе товар у stock_item, але прапорець shelf.is_occupied не чіпає

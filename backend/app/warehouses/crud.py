@@ -6,11 +6,14 @@ from __future__ import annotations
 from decimal import Decimal
 from wsgiref import validate
 
+from fastapi import Request
+from app.logs import crud as audit_crud
+
 from sqlalchemy import exists, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
-from app.core.enums import ShelfStatus, InactiveReason
+from app.core.enums import ShelfStatus, InactiveReason, AuditEntityType, AuditEventType
 from app.warehouses.models import Rack, Shelf, Warehouse, shelf_code_order
 from app.warehouses.schemas import ShelfCreate, ShelfUpdate, WarehouseCreate, WarehouseUpdate
 from app.warehouses.services.rack_shelves_service import _free_qr
@@ -28,40 +31,116 @@ async def list_warehouses(session: AsyncSession) -> list[Warehouse]:
     return list(result.all())
 
 
-async def create_warehouse(session: AsyncSession, data: WarehouseCreate) -> Warehouse:
+def _warehouse_audit_state(warehouse: Warehouse) -> dict:
+    return {
+        "name": warehouse.name,
+        "address": warehouse.address,
+        "total_area": format(warehouse.total_area, ".2f"),
+    }
+
+async def create_warehouse(
+    session: AsyncSession,
+    data: WarehouseCreate,
+    *,
+    user_id: int,
+    request: Request | None = None,
+) -> Warehouse:
     """Створює новий склад і повертає його."""
+
     warehouse = Warehouse(
         name=data.name,
         address=data.address,
         total_area=data.total_area,
     )
+
     session.add(warehouse)
+    await session.flush()
+
+    await audit_crud.create_audit_log(
+        session,
+        action=AuditEventType.WAREHOUSE_CREATED,
+        user_id=user_id,
+        entity_type=AuditEntityType.WAREHOUSE,
+        entity_id=warehouse.id,
+        details=_warehouse_audit_state(warehouse),
+        request=request,
+        commit=False,
+    )
+
     await session.commit()
     await session.refresh(warehouse)
-    return warehouse
 
+    return warehouse
 
 async def update_warehouse(
     session: AsyncSession,
     warehouse: Warehouse,
     data: WarehouseUpdate,
+    *,
+    user_id: int,
+    request: Request | None = None,
 ) -> Warehouse:
-    """
-    Частково оновлює склад.
-    Змінює лише ті поля, що явно передані в тілі запиту.
-    Явний null для адреси стирає її (name і total_area null не приймають — див. WarehouseUpdate).
-    """
+    """Частково оновлює склад."""
+
+    before_state = _warehouse_audit_state(warehouse)
+
     update_data = data.model_dump(exclude_unset=True)
+
     for field, value in update_data.items():
         setattr(warehouse, field, value)
+
+    after_state = _warehouse_audit_state(warehouse)
+
+    diff = audit_crud.build_diff(
+        before_state,
+        after_state,
+    )
+
+    if diff:
+        await audit_crud.create_audit_log(
+            session,
+            action=AuditEventType.WAREHOUSE_UPDATED,
+            user_id=user_id,
+            entity_type=AuditEntityType.WAREHOUSE,
+            entity_id=warehouse.id,
+            details={
+                "name": warehouse.name,
+                "changes": diff,
+            },
+            request=request,
+            commit=False,
+        )
+
     await session.commit()
     await session.refresh(warehouse)
+
     return warehouse
 
-
-async def delete_warehouse(session: AsyncSession, warehouse: Warehouse) -> None:
+async def delete_warehouse(
+    session: AsyncSession,
+    warehouse: Warehouse,
+    *,
+    user_id: int,
+    request: Request | None = None,
+) -> None:
     """Видаляє склад разом із усіма пов'язаними сутностями."""
+
+    warehouse_id = warehouse.id
+    before_state = _warehouse_audit_state(warehouse)
+
     await session.delete(warehouse)
+
+    await audit_crud.create_audit_log(
+        session,
+        action=AuditEventType.WAREHOUSE_DELETED,
+        user_id=user_id,
+        entity_type=AuditEntityType.WAREHOUSE,
+        entity_id=warehouse_id,
+        details=before_state,
+        request=request,
+        commit=False,
+    )
+
     await session.commit()
 
 
