@@ -3,6 +3,12 @@ from __future__ import annotations
 from decimal import Decimal
 from typing import Any
 
+from fastapi import Request
+
+from app.core.enums import AuditEventType, AuditEntityType
+from app.logs import crud as audit_crud
+
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -184,6 +190,9 @@ class WarehouseMapService:
         session: AsyncSession,
         warehouse_id: int,
         map_data: WarehouseMapUpdateSchema,
+        *,
+        user_id: int,
+        request: Request | None = None,
     ) -> dict[str, Any]:
         
         warehouse = await cls._load_warehouse(session, warehouse_id, for_update=True)
@@ -216,6 +225,26 @@ class WarehouseMapService:
             area = _polygon_area(warehouse.walls)
             if area > 0:
                 warehouse.total_area = area
+
+        await audit_crud.create_audit_log(
+            session,
+            action=AuditEventType.TOPOLOGY_UPDATED,
+            user_id=user_id,
+            entity_type=AuditEntityType.WAREHOUSE,
+            entity_id=warehouse_id,
+            details={
+                "operation": "map_saved",
+                "warehouse_id": warehouse_id,
+                "walls_count": len(map_data.walls),
+                "partitions_count": len(map_data.partitions),
+                "obstacles_count": len(map_data.obstacles),
+                "entry_points_count": len(map_data.entry_points),
+                "zones_count": len(map_data.zones),
+                "racks_count": len(map_data.racks),
+            },
+            request=request,
+            commit=False,
+        )
 
         await session.commit()
         rack_fills = await fill_service.get_rack_fills(session, warehouse_id)

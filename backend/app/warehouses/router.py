@@ -464,6 +464,7 @@ async def get_shelf_contents(
     summary="Створити полицю у стелажі",
 )
 async def create_shelf(
+    request: Request,
     warehouse_id: int,
     rack_code: str,
     data: ShelfCreate,
@@ -478,7 +479,13 @@ async def create_shelf(
     if rack is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Стелаж не знайдено")
     try:
-        shelf = await crud.create_shelf(session, rack, data)
+        shelf = await crud.create_shelf(
+            session,
+            rack,
+            data,
+            user_id=current_user["id"],
+            request=request,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
     return _shelf_to_response(shelf)
@@ -489,6 +496,7 @@ async def create_shelf(
     summary="Оновити полицю",
 )
 async def update_shelf(
+    request: Request,
     warehouse_id: int,
     rack_code: str,
     shelf_id: int,
@@ -512,7 +520,14 @@ async def update_shelf(
     if shelf is None or shelf.rack_id != rack.id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Полицю не знайдено")
     try:
-        shelf = await crud.update_shelf(session, shelf, data)
+        shelf = await crud.update_shelf(
+            session,
+            shelf,
+            data,
+            rack=rack,
+            user_id=current_user["id"],
+            request=request,
+        )
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -528,6 +543,7 @@ async def update_shelf(
     summary="Видалити полицю",
 )
 async def delete_shelf(
+    request: Request,
     warehouse_id: int,
     rack_code: str,
     shelf_id: int,
@@ -546,7 +562,13 @@ async def delete_shelf(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Полицю не знайдено")
     
     try:
-        await crud.delete_shelf(session, shelf)
+        await crud.delete_shelf(
+            session,
+            shelf,
+            rack=rack,
+            user_id=current_user["id"],
+            request=request,
+        )
     except ValueError as exc:
         raise HTTPException(
         status_code=status.HTTP_409_CONFLICT,
