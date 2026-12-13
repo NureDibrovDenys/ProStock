@@ -22,8 +22,10 @@ from tests.utils import (
     auth,
     create_category,
     create_product,
+    create_supplier,
     create_warehouse_with_shelves,
     login,
+    post_and_put_away,
     unique,
 )
 
@@ -112,6 +114,37 @@ async def test_empty_warehouse_has_zero_stats(client: AsyncClient):
     data = await _dashboard(client, token, warehouse["warehouse_id"])
 
     assert (data["fill_change_week"], data["employees_total"], data["on_shift"]) == (0.0, 0, 0)
+
+
+async def test_storekeeper_put_away_shows_in_today_operations(client: AsyncClient):
+    """Крок розміщення комірника потрапляє в лічильник і «Останні операції» свого складу."""
+
+    token = await login(client, ADMIN)
+    warehouse = await create_warehouse_with_shelves(SHELF)
+    other = await create_warehouse_with_shelves(SHELF)
+    category_id = await create_category(client, token)
+    product_id = await create_product(client, token, category_id, name="Ящик", **ITEM)
+    sku = (await client.get(f"{API}/products/{product_id}", headers=auth(token))).json()["sku_code"]
+    order = await client.post(
+        f"{API}/inbound-orders", headers=auth(token),
+        json={
+            "supplier_id": await create_supplier(client, token),
+            "warehouse_id": warehouse["warehouse_id"],
+            "invoice_number": unique("INV"),
+            "expected_delivery_date": "2026-12-01T00:00:00Z",
+            "items": [{"product_id": product_id, "quantity": "5", "package_type": "box"}],
+        },
+    )
+    assert order.status_code == 201, order.text
+    before = await _dashboard(client, token, warehouse["warehouse_id"])
+
+    await post_and_put_away(client, token, order.json()["inbound_order_id"])
+
+    data = await _dashboard(client, token, warehouse["warehouse_id"])
+    assert data["operations_today"] > before["operations_today"]
+    assert data["recent_operations"][0]["action"] == f"Розміщено товар (SKU: {sku})"
+    # Операції чужого складу сюди не потрапляють
+    assert (await _dashboard(client, token, other["warehouse_id"]))["operations_today"] == 0
 
 
 async def test_staff_counts_active_employees_and_who_worked_today(client: AsyncClient):

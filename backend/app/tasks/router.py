@@ -754,6 +754,9 @@ async def complete_step(
             entity_id=step_id,
             details={
                 "task_id": task.id,
+                # Дашборд складу відбирає операції за warehouse_id і підписує їх за task_type
+                "warehouse_id": task.warehouse_id,
+                "task_type": task.task_type.value,
                 "inbound_order_id": task.inbound_order_id,
                 "product_id": completed_step.product_id if completed_step else None,
                 "sku_code": completed_step.product.sku_code if completed_step else None,
