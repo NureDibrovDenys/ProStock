@@ -7,7 +7,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
 
 from sqlalchemy import func, select
@@ -38,17 +38,53 @@ def _share(part: Decimal, total: Decimal) -> Decimal:
     return (part / total).quantize(_SHARE_QUANT, rounding=ROUND_HALF_UP)
 
 
+def resolve_period_bounds(
+    *,
+    period_days: int = DEFAULT_ANALYSIS_PERIOD_DAYS,
+    date_from: date | None = None,
+    date_to: date | None = None,
+    now: datetime | None = None,
+) -> tuple[datetime, datetime, datetime | None, int]:
+    """Повертає (period_start, period_end, upper_exclusive, effective_period_days)."""
+    moment: datetime = now or datetime.now(tz=timezone.utc)
+    if date_from is not None and date_to is not None:
+        period_start = datetime.combine(date_from, time.min, tzinfo=timezone.utc)
+        upper_exclusive = datetime.combine(
+            date_to + timedelta(days=1), time.min, tzinfo=timezone.utc
+        )
+        period_end = upper_exclusive - timedelta(microseconds=1)
+        effective_days = (date_to - date_from).days + 1
+        return period_start, period_end, upper_exclusive, effective_days
+
+    period_start = moment - timedelta(days=period_days)
+    return period_start, moment, None, period_days
+
+
 async def turnover_by_product(
     session: AsyncSession,
     warehouse_id: int,
     *,
     period_days: int = DEFAULT_ANALYSIS_PERIOD_DAYS,
+    date_from: date | None = None,
+    date_to: date | None = None,
     now: datetime | None = None,
 ) -> dict[int, Decimal]:
     """Відвантажена кількість кожного товару складу за період."""
 
-    moment: datetime = now or datetime.now(tz=timezone.utc)
-    since: datetime = moment - timedelta(days=period_days)
+    since, _period_end, upper_exclusive, _effective_days = resolve_period_bounds(
+        period_days=period_days,
+        date_from=date_from,
+        date_to=date_to,
+        now=now,
+    )
+
+    conditions = [
+        OutboundOrder.warehouse_id == warehouse_id,
+        OutboundOrder.order_status.in_(SHIPPED_ORDER_STATUSES),
+        OutboundOrder.created_at >= since,
+    ]
+    if upper_exclusive is not None:
+        conditions.append(OutboundOrder.created_at < upper_exclusive)
 
     stmt = (
         select(
@@ -59,11 +95,7 @@ async def turnover_by_product(
             OutboundOrder,
             OutboundOrderItem.outbound_order_id == OutboundOrder.id,
         )
-        .where(
-            OutboundOrder.warehouse_id == warehouse_id,
-            OutboundOrder.order_status.in_(SHIPPED_ORDER_STATUSES),
-            OutboundOrder.created_at >= since,
-        )
+        .where(*conditions)
         .group_by(OutboundOrderItem.product_id)
     )
     rows = (await session.execute(stmt)).all()
@@ -79,15 +111,29 @@ async def build_turnover_report(
     warehouse_id: int,
     *,
     period_days: int = DEFAULT_ANALYSIS_PERIOD_DAYS,
+    date_from: date | None = None,
+    date_to: date | None = None,
     abc_class: str | None = None,
+    offset: int = 0,
     limit: int | None = None,
     now: datetime | None = None,
 ) -> AbcTurnoverReport:
     """Будує звіт оборотності з ABC-класами та накопичувальними частками."""
 
     moment: datetime = now or datetime.now(tz=timezone.utc)
+    period_start, period_end, _upper_exclusive, effective_days = resolve_period_bounds(
+        period_days=period_days,
+        date_from=date_from,
+        date_to=date_to,
+        now=moment,
+    )
     shipped: dict[int, Decimal] = await turnover_by_product(
-        session, warehouse_id, period_days=period_days, now=moment
+        session,
+        warehouse_id,
+        period_days=period_days,
+        date_from=date_from,
+        date_to=date_to,
+        now=moment,
     )
     total: Decimal = sum(shipped.values(), Decimal("0"))
     classified = classify_by_volume(shipped)
@@ -141,16 +187,21 @@ async def build_turnover_report(
     filtered: list[AbcTurnoverItem] = items
     if abc_class is not None:
         filtered = [item for item in filtered if item.abc_class == abc_class]
+    total_items: int = len(filtered)
+    if offset > 0:
+        filtered = filtered[offset:]
     if limit is not None:
         filtered = filtered[:limit]
 
     return AbcTurnoverReport(
         warehouse_id=warehouse_id,
-        period_days=period_days,
-        period_start=moment - timedelta(days=period_days),
+        period_days=effective_days,
+        period_start=period_start,
+        period_end=period_end,
         generated_at=moment,
         total_shipped_quantity=total,
         products_count=len(items),
+        total_items=total_items,
         classes=summaries,
         items=filtered,
     )

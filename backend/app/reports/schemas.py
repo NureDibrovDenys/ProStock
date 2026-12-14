@@ -49,8 +49,13 @@ class AbcTurnoverReport(BaseModel):
     warehouse_id: int
     period_days: int
     period_start: datetime
+    period_end: datetime
     generated_at: datetime
     total_shipped_quantity: Decimal = Field(ge=0)
     products_count: int = Field(ge=0)
+    total_items: int = Field(
+        ge=0,
+        description="Кількість позицій після фільтра за класом (до пагінації)",
+    )
     classes: list[AbcClassSummary]
     items: list[AbcTurnoverItem]

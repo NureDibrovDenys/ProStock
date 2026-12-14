@@ -226,6 +226,15 @@ class DashboardRackFillResponse(BaseModel):
     rack_id: int
     rack_code: str
     fill_percent: float
+    volume_fill_percent: float = 0.0
+    weight_fill_percent: float = 0.0
+    used_volume_m3: float = 0.0
+    total_volume_m3: float = 0.0
+    used_weight_kg: float = 0.0
+    total_max_weight_kg: float = 0.0
+    shelves_count: int = 0
+    shelves_used: int = 0
+    overloaded: bool = False
 
 
 class DashboardOperationResponse(BaseModel):
@@ -234,6 +243,9 @@ class DashboardOperationResponse(BaseModel):
     log_id: int
     timestamp: datetime
     action: str
+    operation_type: str | None = None
+    sku_code: str | None = None
+    invoice_number: str | None = None
 
 
 class DashboardResponse(BaseModel):
