@@ -362,7 +362,7 @@ void main() {
     await tester.pumpAndSettle();
     await _enterCode(tester, 'R1-1');
 
-    expect(find.text('Полиця R1 · R1-1 підтверджена'), findsOneWidget);
+    expect(find.text('Полиця R1-1 підтверджена'), findsOneWidget);
     expect(tester.widget<FilledButton>(confirm()).onPressed, isNotNull);
 
     await tester.tap(confirm());
@@ -441,7 +441,7 @@ void main() {
     await tester.tap(find.text('Сканувати полицю'));
     await _settle(tester);
 
-    expect(find.text('Крок 2/3 · полиця R1 · R1-1'), findsOneWidget);
+    expect(find.text('Крок 2/3 · полиця R1-1'), findsOneWidget);
 
     await tester.tap(find.text('Демо: правильний QR'));
     await _settle(tester);
@@ -491,7 +491,7 @@ void main() {
     await tester.pumpWidget(MaterialApp(home: ScannerScreen(repository: api)));
     await _settle(tester);
 
-    expect(find.text('Крок 2/3 · полиця R1 · R1-1'), findsOneWidget);
+    expect(find.text('Крок 2/3 · полиця R1-1'), findsOneWidget);
     expect(find.text('Відскануйте QR полиці'), findsOneWidget);
   });
 

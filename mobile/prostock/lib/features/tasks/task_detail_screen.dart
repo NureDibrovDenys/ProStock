@@ -414,7 +414,7 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
                   const SizedBox(height: 6),
                   _Banner(
                     text:
-                        'Полиця ${_scan!.rackCode} · ${_scan!.shelfCode} підтверджена',
+                        'Полиця ${shelfLocation(_scan!.rackCode, _scan!.shelfCode)} підтверджена',
                     tone: _BannerTone.success,
                   ),
                 ],
@@ -602,7 +602,8 @@ class _CurrentStepCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final shelfCode = step.targetShelfCode ?? '—';
+    final targetShelf = step.targetShelfCode;
+    final shelfCode = targetShelf == null ? '—' : shelfLocation(step.targetRackCode, targetShelf);
     final lpnQr = step.lpnQr;
     final quantity = formatQuantity(step.plannedQuantity);
     final title = step.isPicking

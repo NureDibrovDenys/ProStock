@@ -1222,6 +1222,8 @@ class PickPlanStep:
     shelf_id: int
     lpn_container_id: int | None
     planned_quantity: Decimal
+    # (stock_item_id, кількість) - що саме резервує крок
+    reservations: tuple[tuple[int, Decimal], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -1276,12 +1278,13 @@ async def _allocate_pick_steps(
     session: AsyncSession,
     order: OutboundOrder,
 ) -> list[PickPlanStep]:
-    """Розкладає позиції накладної по LPN-контейнерах за FIFO.
+    """Розкладає позиції накладної по рядках залишку за FIFO і резервує їх.
 
-    Спершу беруться найстаріші LPN із залишком на полиці; якщо LPN-обліку
-    для товару не вистачає - докладає залишок полиці без прив'язки до
-    контейнера. Кількість на полиці спільна для LPN і агрегованого
-    залишку, тому вона зменшується в міру розподілу.
+    Спершу найстаріші LPN, потім залишок без контейнера. З кожного рядка
+    береться лише вільне - фізична кількість мінус уже зарезервоване під
+    інші незавершені завдання на відбір, - тож один товар не обіцяють двом
+    накладним. Рядки блокуються до кінця транзакції: два одночасні
+    формування завдань розподіляють залишок по черзі.
     """
 
     items = list(
@@ -1296,102 +1299,78 @@ async def _allocate_pick_steps(
     if not items:
         raise EmptyOutboundOrderError("Вихідна накладна не містить позицій")
 
-    stock_rows = list(
-        (
-            await session.scalars(
-                select(StockItem)
-                .where(StockItem.warehouse_id == order.warehouse_id)
-                .order_by(StockItem.created_at, StockItem.id)
+    product_ids: set[int] = {item.product_id for item in items}
+    rows = (
+        await session.execute(
+            select(StockItem, LpnContainer)
+            .outerjoin(LpnContainer, LpnContainer.id == StockItem.lpn_container_id)
+            .where(
+                StockItem.warehouse_id == order.warehouse_id,
+                StockItem.product_id.in_(product_ids),
+                StockItem.quantity > 0,
             )
-        ).all()
+            .order_by(StockItem.id)
+            .with_for_update(of=StockItem)
+        )
+    ).all()
+    # LPN на полиці - тільки «stored»; залишок без контейнера береться після всіх LPN.
+    stock: list[StockItem] = [
+        stock_item
+        for stock_item, container in sorted(
+            (
+                (stock_item, container)
+                for stock_item, container in rows
+                if container is None or container.status == LpnStatus.STORED
+            ),
+            key=lambda row: (
+                row[1] is None,
+                row[1].created_at if row[1] is not None else row[0].created_at,
+                row[1].id if row[1] is not None else row[0].id,
+            ),
+        )
+    ]
+    reserved = await stock_service.reserved_by_stock_item(
+        session, [stock_item.id for stock_item in stock]
     )
-    available: dict[tuple[int, int, str], Decimal] = {
-        (row.product_id, row.shelf_id, row.package_type): Decimal(str(row.quantity))
-        for row in stock_rows
+    free: dict[int, Decimal] = {
+        stock_item.id: Decimal(str(stock_item.quantity)) - reserved.get(stock_item.id, Decimal("0"))
+        for stock_item in stock
     }
 
-    product_ids: set[int] = {item.product_id for item in items}
-    containers = [
-        container
-        for container in (
-            await session.scalars(
-                select(LpnContainer)
-                .where(
-                    LpnContainer.warehouse_id == order.warehouse_id,
-                    LpnContainer.status == LpnStatus.STORED,
-                    LpnContainer.shelf_id.is_not(None),
-                    LpnContainer.quantity > 0,
-                    LpnContainer.inbound_order_item_id.is_not(None),
-                )
-                .order_by(LpnContainer.created_at, LpnContainer.id)
-            )
-        ).all()
-    ]
-    containers_by_product: dict[int, list[LpnContainer]] = {}
-    for container in containers:
-        linked_item = await session.get(
-            InboundOrderItem, container.inbound_order_item_id
-        )
-        if linked_item is None or linked_item.product_id not in product_ids:
-            continue
-        containers_by_product.setdefault(linked_item.product_id, []).append(container)
-
-    steps: list[PickPlanStep] = []
+    # Кілька рядків без LPN на одній полиці - один крок: комірник бере з полиці.
+    steps: dict[tuple[int, int, int | None], PickPlanStep] = {}
     for item in items:
         remaining: Decimal = Decimal(str(item.quantity))
-        product_id: int = item.product_id
-        package_type: str = item.package_type
-
-        for container in containers_by_product.get(product_id, []):
+        for stock_item in stock:
             if remaining <= 0:
                 break
-            key = (product_id, int(container.shelf_id), package_type)
-            left_on_shelf: Decimal = available.get(key, Decimal("0"))
-            take: Decimal = min(
-                remaining, Decimal(str(container.quantity)), left_on_shelf
-            )
+            if (
+                stock_item.product_id != item.product_id
+                or stock_item.package_type != item.package_type
+            ):
+                continue
+            take: Decimal = min(remaining, free[stock_item.id])
             if take <= 0:
                 continue
-            steps.append(
-                PickPlanStep(
-                    outbound_order_item_id=item.id,
-                    product_id=product_id,
-                    shelf_id=int(container.shelf_id),
-                    lpn_container_id=container.id,
-                    planned_quantity=take,
-                )
-            )
-            available[key] = left_on_shelf - take
+            free[stock_item.id] -= take
             remaining -= take
 
-        if remaining > 0:
-            for row in stock_rows:
-                if remaining <= 0:
-                    break
-                if row.product_id != product_id or row.package_type != package_type:
-                    continue
-                key = (product_id, row.shelf_id, package_type)
-                left: Decimal = available.get(key, Decimal("0"))
-                if left <= 0:
-                    continue
-                take = min(remaining, left)
-                steps.append(
-                    PickPlanStep(
-                        outbound_order_item_id=item.id,
-                        product_id=product_id,
-                        shelf_id=row.shelf_id,
-                        lpn_container_id=None,
-                        planned_quantity=take,
-                    )
-                )
-                available[key] = left - take
-                remaining -= take
+            key = (item.id, int(stock_item.shelf_id), stock_item.lpn_container_id)
+            previous = steps.get(key)
+            steps[key] = PickPlanStep(
+                outbound_order_item_id=item.id,
+                product_id=item.product_id,
+                shelf_id=int(stock_item.shelf_id),
+                lpn_container_id=stock_item.lpn_container_id,
+                planned_quantity=(previous.planned_quantity if previous else Decimal("0")) + take,
+                reservations=(previous.reservations if previous else ()) + ((stock_item.id, take),),
+            )
 
         if remaining > 0:
             raise InsufficientStockError(
                 [
                     Shortage(
-                        product_id=product_id,
+                        product_id=item.product_id,
                         product_name="",
                         sku_code="",
                         requested=Decimal(str(item.quantity)),
@@ -1408,17 +1387,13 @@ async def _allocate_pick_steps(
             planned_quantity=step.planned_quantity,
             lpn_container_id=step.lpn_container_id,
         )
-        for step in steps
+        for step in steps.values()
     ]
     ordered = await priority_service.order_steps(
         session, order.warehouse_id, candidates
     )
-    by_key: dict[tuple[int, int, int | None], PickPlanStep] = {
-        (step.outbound_order_item_id, step.shelf_id, step.lpn_container_id): step
-        for step in steps
-    }
     return [
-        by_key[
+        steps[
             (
                 candidate.inbound_order_item_id,
                 candidate.target_shelf_id,
@@ -1482,6 +1457,13 @@ async def create_pick_task_from_outbound_order(
                 step_order=index,
             )
         )
+        for stock_item_id, quantity in step.reservations:
+            stock_service.reserve_stock(
+                session,
+                stock_item_id=stock_item_id,
+                outbound_order_item_id=step.outbound_order_item_id,
+                quantity=quantity,
+            )
 
     has_assignees: bool = len(assignee_ids) > 0
     if has_assignees:
@@ -1682,6 +1664,16 @@ async def complete_pick_step(
             f"Фактична кількість не може перевищувати заплановану ({planned})"
         )
 
+    # Резерв кроку більше не потрібен: відібране списується, нестача - корекцією.
+    if step.outbound_order_item_id is not None:
+        await stock_service.release_step_reservation(
+            session,
+            outbound_order_item_id=step.outbound_order_item_id,
+            product_id=step.product_id,
+            shelf_id=step.target_shelf_id,
+            lpn_container_id=step.lpn_container_id,
+        )
+
     if quantity > 0:
         try:
             await stock_service.pick_from_shelf(
@@ -1732,6 +1724,7 @@ async def complete_pick_step(
                 container.status = LpnStatus.SHIPPED
 
     step.actual_quantity = quantity
+    step.completed_by_user_id = user_id
     step.step_status = TaskStepStatus.COMPLETED
     step.completed_at = datetime.now(tz=timezone.utc)
     _mark_task_started(task)

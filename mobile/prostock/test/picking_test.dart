@@ -169,7 +169,7 @@ void main() {
     await tester.pumpWidget(MaterialApp(home: ScannerScreen(repository: api)));
     await _settle(tester);
 
-    expect(find.text('Крок 1/3 · полиця R1 · R1-1'), findsOneWidget);
+    expect(find.text('Крок 1/3 · полиця R1-1'), findsOneWidget);
     expect(find.text('Відскануйте QR полиці'), findsOneWidget);
     expect(find.text('Лампа · взяти 6 од.'), findsOneWidget);
 
@@ -206,12 +206,12 @@ void main() {
 
     expect(api.completed, ['4']);
     expect(find.text('Товар відібрано з полиці'), findsOneWidget);
-    expect(find.text('Лампа · 4 з 6 од. ← R1 · R1-1'), findsOneWidget);
+    expect(find.text('Лампа · 4 з 6 од. ← R1-1'), findsOneWidget);
     expect(find.text('Нестача 2 од.'), findsOneWidget);
 
     await tester.tap(find.text('Наступний крок'));
     await _settle(tester);
-    expect(find.text('Крок 1/3 · полиця R1 · R1-2'), findsOneWidget);
+    expect(find.text('Крок 1/3 · полиця R1-2'), findsOneWidget);
   });
 
   testWidgets('сканер: LPN до полиці на відборі не приймається', (tester) async {

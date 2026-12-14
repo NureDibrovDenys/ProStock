@@ -638,11 +638,31 @@ async def update_outbound_order(
         _check_warehouse_access(current_user, data.warehouse_id)
     _ensure_editable(order)
 
-    if data.model_dump(exclude_unset=True) == {}:
+    changes = data.model_dump(exclude_unset=True)
+    if changes == {}:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="At least one field must be provided for the update",
         )
+
+    if order.order_status in (OrderStatus.IN_PROGRESS, OrderStatus.READY):
+        # Під проведену накладну вже є завдання на відбір і резерв товару: правка
+        # позицій їх розсинхронізувала б. Дозволено тільки скасування.
+        if changes != {"order_status": OrderStatus.CANCELED}:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    f"Накладну {order.invoice_number} проведено і товар відбирається - "
+                    "її можна лише скасувати"
+                ),
+            )
+        try:
+            canceled = await posting.cancel_posted_outbound_order(
+                session, order, user_id=current_user["id"], request=request
+            )
+        except posting.OrderCannotBeCanceledError as e:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e)) from e
+        return _outbound_to_response(await outbound_crud.get_outbound_order(session, canceled.id))
 
     previous_status: OrderStatus = order.order_status
     try:

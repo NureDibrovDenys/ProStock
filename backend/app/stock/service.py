@@ -247,6 +247,81 @@ async def get_stock_items(
         stmt = stmt.with_for_update()
     return list((await session.scalars(stmt)).all())
 
+
+# ── Резерв під завдання на відбір ─────────────────────────────────────────
+
+
+async def reserved_by_stock_item(
+    session: AsyncSession, stock_item_ids: list[int]
+) -> dict[int, Decimal]:
+    """Скільки з кожного рядка залишку вже обіцяно незавершеним відборам."""
+
+    if not stock_item_ids:
+        return {}
+    rows = await session.execute(
+        select(StockReservation.stock_item_id, func.sum(StockReservation.quantity))
+        .where(StockReservation.stock_item_id.in_(stock_item_ids))
+        .group_by(StockReservation.stock_item_id)
+    )
+    return {stock_item_id: Decimal(str(quantity)) for stock_item_id, quantity in rows.all()}
+
+
+def reserve_stock(
+    session: AsyncSession,
+    *,
+    stock_item_id: int,
+    outbound_order_item_id: int,
+    quantity: Decimal,
+) -> None:
+    session.add(
+        StockReservation(
+            stock_item_id=stock_item_id,
+            outbound_order_item_id=outbound_order_item_id,
+            quantity=quantity,
+        )
+    )
+
+
+async def release_step_reservation(
+    session: AsyncSession,
+    *,
+    outbound_order_item_id: int,
+    product_id: int,
+    shelf_id: int,
+    lpn_container_id: int | None,
+) -> None:
+    """Знімає резерв кроку відбору: рядки залишку цієї полиці (і LPN) під позицію накладної.
+
+    Викликати до списання: залишок, що спорожнів, видаляється, а резерв на нього
+    посилається з ON DELETE RESTRICT.
+    """
+
+    stock_items = select(StockItem.id).where(
+        StockItem.product_id == product_id,
+        StockItem.shelf_id == shelf_id,
+        StockItem.lpn_container_id == lpn_container_id
+        if lpn_container_id is not None
+        else StockItem.lpn_container_id.is_(None),
+    )
+    await session.execute(
+        delete(StockReservation).where(
+            StockReservation.outbound_order_item_id == outbound_order_item_id,
+            StockReservation.stock_item_id.in_(stock_items),
+        )
+    )
+
+
+async def release_order_reservations(
+    session: AsyncSession, outbound_order_item_ids: list[int]
+) -> None:
+    if not outbound_order_item_ids:
+        return
+    await session.execute(
+        delete(StockReservation).where(
+            StockReservation.outbound_order_item_id.in_(outbound_order_item_ids)
+        )
+    )
+
 async def _active_shelves(session: AsyncSession, warehouse_id: int) -> list[Shelf]:
     
     from app.core.enums import ShelfStatus
@@ -963,6 +1038,9 @@ async def remove_outgoing(
     by_product: dict[int, list[StockItem]] = {}
     for stock_item in stock_items:
         by_product.setdefault(stock_item.product_id, []).append(stock_item)
+    # Зарезервоване під чужі завдання на відбір не чіпаємо: інакше комірник
+    # прийде по товар, якого вже немає.
+    reserved = await reserved_by_stock_item(session, [item.id for item in stock_items])
 
     for product_id, quantity, _package_type in items:
         remaining = Decimal(str(quantity))
@@ -975,7 +1053,8 @@ async def remove_outgoing(
         for stock_item in by_product.get(product_id, []):
             if remaining <= 0:
                 break
-            available = Decimal(str(stock_item.quantity))
+            on_hand = Decimal(str(stock_item.quantity))
+            available = on_hand - reserved.get(stock_item.id, ZERO)
             if available <= 0:
                 continue
             take = min(available, remaining)
@@ -994,7 +1073,7 @@ async def remove_outgoing(
                 )
             )
 
-            new_quantity = available - take
+            new_quantity = on_hand - take
             if new_quantity <= 0:
                 await session.delete(stock_item)
             else:
@@ -1017,7 +1096,14 @@ async def remove_outgoing(
     await session.flush()
 
 async def delete_stock_for_warehouse(session: AsyncSession, warehouse_id: int) -> None:
-    
+
+    await session.execute(
+        delete(StockReservation).where(
+            StockReservation.stock_item_id.in_(
+                select(StockItem.id).where(StockItem.warehouse_id == warehouse_id)
+            )
+        )
+    )
     await session.execute(
         delete(StockMovement).where(StockMovement.warehouse_id == warehouse_id)
     )
