@@ -7,7 +7,7 @@ import { cx } from '../lib/cx';
 import { formatNumber } from '../lib/format';
 import { Button } from './Button';
 import { LabelPrinter } from './labels/LabelPrinter';
-import { lpnLabel } from './labels/labelData';
+import { lpnLabel, shelfLocation } from './labels/labelData';
 import styles from './LpnLabelsCard.module.css';
 
 /**
@@ -58,7 +58,7 @@ export function LpnLabelsCard({ orderId }: { orderId: number }) {
                 title={[
                   lpn.product_name,
                   lpn.quantity !== null ? formatNumber(Number(lpn.quantity)) : null,
-                  lpn.shelf_code ? `полиця ${lpn.shelf_code}` : null,
+                  lpn.shelf_code ? `полиця ${shelfLocation(lpn.rack_code, lpn.shelf_code)}` : null,
                 ]
                   .filter(Boolean)
                   .join(' · ')}

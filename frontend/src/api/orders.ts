@@ -105,6 +105,10 @@ export const LPN_STATUS_LABELS: Record<LpnStatus, string> = {
 export const cancelInboundOrder = (orderId: number) =>
   request<InboundOrder>(`${INBOUND}/${orderId}`, { method: 'PATCH', body: { order_status: 'canceled' } });
 
+/** Скасувати вихідну накладну: скасовує завдання на відбір і знімає резерв товару. */
+export const cancelOutboundOrder = (orderId: number) =>
+  request<OutboundOrder>(`${OUTBOUND}/${orderId}`, { method: 'PATCH', body: { order_status: 'canceled' } });
+
 export const ORDER_TYPE_LABELS: Record<OrderType, string> = {
   inbound: 'Прихідна',
   outbound: 'Вихідна',

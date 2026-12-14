@@ -7,6 +7,7 @@ import 'package:mobile_scanner/mobile_scanner.dart';
 
 import '../../core/api_exception.dart';
 import '../../core/theme.dart';
+import '../shelves/shelf_contents.dart';
 import 'pick_quantity.dart';
 import 'qr_frame.dart';
 import 'task_models.dart';
@@ -155,8 +156,8 @@ class _ScannerScreenState extends State<ScannerScreen> {
   String get _shelfLabel {
     final step = _step;
     if (step == null) return '—';
-    final shelf = step.targetShelfCode ?? '—';
-    return step.targetRackCode == null ? shelf : '${step.targetRackCode} · $shelf';
+    final shelf = step.targetShelfCode;
+    return shelf == null ? '—' : shelfLocation(step.targetRackCode, shelf);
   }
 
   String _expectedCodeFor(StepPhase phase) => switch (phase) {
@@ -736,7 +737,7 @@ class _ScannerScreenState extends State<ScannerScreen> {
             ? '${step!.lpnQr} · полиця $_shelfLabel'
             : result == null
                 ? 'Полиця $_shelfLabel'
-                : 'Полиця ${result.rackCode} · ${result.shelfCode}',
+                : 'Полиця ${shelfLocation(result.rackCode, result.shelfCode)}',
         isError: false,
       ),
       const SizedBox(height: 8),
@@ -804,9 +805,7 @@ class _ScannerScreenState extends State<ScannerScreen> {
 
   List<Widget> _doneSheet() {
     final done = _doneStep!;
-    final shelf = done.targetRackCode == null
-        ? done.targetShelfCode ?? ''
-        : '${done.targetRackCode} · ${done.targetShelfCode ?? ''}';
+    final shelf = shelfLocation(done.targetRackCode, done.targetShelfCode ?? '');
     return [
       _SheetBanner(
         title: _taskCompleted ? 'Завдання виконано' : 'Крок підтверджено',

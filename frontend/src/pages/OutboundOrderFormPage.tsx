@@ -8,6 +8,7 @@ import { getCounterparties } from '../api/directories';
 import {
   ORDER_STATUS_LABELS,
   PACKAGE_LABELS,
+  cancelOutboundOrder,
   createOutboundOrder,
   getAvailableStock,
   getOutboundOrder,
@@ -31,6 +32,7 @@ import {
   type WarehouseTaskStep,
 } from '../api/types';
 import { Button } from '../components/Button';
+import { ConfirmDialog } from '../components/ConfirmDialog';
 import { ProductPicker } from '../components/ProductPicker';
 import { ErrorState, LoadingState } from '../components/ui';
 import { useCurrentWarehouse } from '../hooks/useCurrentWarehouse';
@@ -293,6 +295,21 @@ function OutboundOrderForm({ order, products }: { order: OutboundOrder | null; p
       if (error instanceof Error && error.message === 'VALIDATION') return;
     },
   });
+
+  const [confirmCancel, setConfirmCancel] = useState(false);
+  const cancelMutation = useMutation({
+    mutationFn: () => cancelOutboundOrder((order as OutboundOrder).outbound_order_id),
+    onSuccess: (canceled) => {
+      setConfirmCancel(false);
+      void queryClient.invalidateQueries({ queryKey: ['outbound-orders'] });
+      void queryClient.invalidateQueries({ queryKey: ['orders'] });
+      void queryClient.invalidateQueries({ queryKey: ['pick-task', canceled.outbound_order_id] });
+      void queryClient.invalidateQueries({ queryKey: ['tasks'] });
+      void queryClient.invalidateQueries({ queryKey: ['stock'] });
+      toast.success(`Накладну ${outboundNumber(canceled.outbound_order_id)} скасовано, резерв товару знято`);
+    },
+  });
+  const canCancel = order !== null && CANCELABLE_STATUSES.includes(status);
 
   const setField = (field: keyof HeaderFields, value: string) => {
     setHeader((prev) => ({ ...prev, [field]: value }));
@@ -653,9 +670,16 @@ function OutboundOrderForm({ order, products }: { order: OutboundOrder | null; p
 
       {}
       <div className={cx(styles.card, styles.actions)}>
-        <Button variant="cancel" onClick={() => navigate('/orders')}>
-          Скасувати
-        </Button>
+        <div className={styles.actionsLeft}>
+          <Button variant="secondary" onClick={() => navigate('/orders')}>
+            До списку
+          </Button>
+          {canCancel && (
+            <Button variant="cancel" onClick={() => setConfirmCancel(true)}>
+              Скасувати накладну
+            </Button>
+          )}
+        </div>
         <div className={styles.actionsRight}>
           <Button type="submit" variant="secondary" disabled={readOnly || saveMutation.isPending}>
             {saveMutation.isPending ? (
@@ -682,9 +706,34 @@ function OutboundOrderForm({ order, products }: { order: OutboundOrder | null; p
           </Button>
         </div>
       </div>
+
+      {confirmCancel && order && (
+        <ConfirmDialog
+          title="Скасувати накладну?"
+          message={`Накладну ${outboundNumber(order.outbound_order_id)} буде скасовано разом із завданням на відбір.`}
+          details="Зарезервований під неї товар знову стане доступним для інших накладних. Якщо комірник уже відібрав частину товару, скасувати не вийде."
+          confirmLabel="Скасувати накладну"
+          busyLabel="Скасування…"
+          busy={cancelMutation.isPending}
+          error={
+            cancelMutation.isError
+              ? cancelMutation.error instanceof ApiError
+                ? cancelMutation.error.message
+                : 'Не вдалося скасувати накладну'
+              : null
+          }
+          onConfirm={() => cancelMutation.mutate()}
+          onClose={() => {
+            setConfirmCancel(false);
+            cancelMutation.reset();
+          }}
+        />
+      )}
     </form>
   );
 }
+
+const CANCELABLE_STATUSES: OrderStatus[] = ['in_progress', 'ready'];
 
 function StockCell({
   product,

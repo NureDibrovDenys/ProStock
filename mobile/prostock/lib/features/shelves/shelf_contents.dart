@@ -3,6 +3,20 @@ import 'package:dio/dio.dart';
 import '../../core/api_client.dart';
 import '../../core/api_exception.dart';
 
+/// Розташування полиці для підпису: «R-5 · 4». Якщо код полиці вже містить
+/// стелаж («R-1-2»), стелаж не дублюється. Межа після коду стелажа обов'язкова,
+/// щоб «R-21-1» не вважалась полицею стелажа «R-2».
+String shelfLocation(String? rackCode, String shelfCode) {
+  final rack = rackCode;
+  if (rack == null || rack.isEmpty) return shelfCode;
+  final shelf = shelfCode.toLowerCase();
+  final includesRack = shelf == rack.toLowerCase() ||
+      (shelf.startsWith(rack.toLowerCase()) &&
+          shelf.length > rack.length &&
+          '-_./ '.contains(shelf[rack.length]));
+  return includesRack ? shelfCode : '$rack · $shelfCode';
+}
+
 /// Позиція залишку на полиці: один LPN або старий залишок без контейнера.
 class ShelfItem {
   const ShelfItem({
@@ -114,16 +128,7 @@ class ShelfContents {
   final List<PendingLpn> pending;
 
   /// «A · 3», а якщо код полиці вже містить стелаж («R-1-2») - лише код.
-  String get location {
-    final rack = rackCode;
-    if (rack == null) return shelfCode;
-    final shelf = shelfCode.toLowerCase();
-    final includesRack = shelf == rack.toLowerCase() ||
-        (shelf.startsWith(rack.toLowerCase()) &&
-            shelf.length > rack.length &&
-            '-_./ '.contains(shelf[rack.length]));
-    return includesRack ? shelfCode : '$rack · $shelfCode';
-  }
+  String get location => shelfLocation(rackCode, shelfCode);
 
   bool get isEmpty => items.isEmpty && pending.isEmpty;
 }

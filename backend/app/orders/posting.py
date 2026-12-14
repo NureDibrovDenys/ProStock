@@ -207,6 +207,88 @@ async def cancel_posted_inbound_order(
     await session.commit()
     return order
 
+async def cancel_posted_outbound_order(
+    session: AsyncSession,
+    order: OutboundOrder,
+    *,
+    user_id: int | None = None,
+    request: Request | None = None,
+) -> OutboundOrder:
+    """Скасовує вихідну накладну, по якій уже сформовано завдання на відбір.
+
+    Завдання і його кроки скасовуються, резерв товару звільняється. Якщо хоч
+    один крок уже виконано, скасувати не можна: товар уже списано з полиць.
+    """
+    from app.core.enums import TaskStatus, TaskStepStatus
+    from app.tasks.models import WarehouseTask, WarehouseTaskStep
+
+    status = await _lock_order_status(session, order.id, OutboundOrder)
+    if status not in (OrderStatus.IN_PROGRESS, OrderStatus.READY):
+        raise OrderCannotBeCanceledError(
+            f"Накладна {order.invoice_number} у статусі «{status.value}» - "
+            "скасувати як проведену її не можна"
+        )
+
+    tasks = list(
+        (
+            await session.scalars(
+                select(WarehouseTask)
+                .where(
+                    WarehouseTask.outbound_order_id == order.id,
+                    WarehouseTask.task_status != TaskStatus.CANCELED,
+                )
+                .with_for_update()
+            )
+        ).all()
+    )
+    task_ids = [task.id for task in tasks]
+    steps = (
+        list(
+            (
+                await session.scalars(
+                    select(WarehouseTaskStep)
+                    .where(WarehouseTaskStep.warehouse_task_id.in_(task_ids))
+                    .with_for_update()
+                )
+            ).all()
+        )
+        if task_ids
+        else []
+    )
+    if any(step.step_status == TaskStepStatus.COMPLETED for step in steps):
+        raise OrderCannotBeCanceledError(
+            f"Накладну {order.invoice_number} не можна скасувати: "
+            "частину товару вже відібрано з полиць"
+        )
+
+    for task in tasks:
+        task.task_status = TaskStatus.CANCELED
+    for step in steps:
+        if step.step_status == TaskStepStatus.PENDING:
+            step.step_status = TaskStepStatus.CANCELED
+    await stock_service.release_order_reservations(
+        session, [item.id for item in order.items]
+    )
+
+    order.order_status = OrderStatus.CANCELED
+    await create_audit_log(
+        session,
+        action=AuditEventType.ORDER_CANCELLED,
+        user_id=user_id,
+        entity_type=AuditEntityType.OUTBOUND_ORDER,
+        entity_id=order.id,
+        details={
+            "invoice_number": order.invoice_number,
+            "warehouse_id": order.warehouse_id,
+            "canceled_tasks": len(tasks),
+        },
+        request=request,
+        commit=False,
+    )
+    await session.commit()
+    return order
+
+
 async def post_outbound_order(
     session: AsyncSession,
     order: OutboundOrder,

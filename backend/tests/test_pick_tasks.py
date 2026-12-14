@@ -168,6 +168,11 @@ async def test_scan_order_and_full_pick_flow(client: AsyncClient) -> None:
     assert finished["task_status"] == "completed"
     assert finished["steps"][0]["step_status"] == "completed"
 
+    me = await client.get(f"{API}/auth/me", headers=auth(token))
+    assert me.status_code == 200, me.text
+    picker_id = me.json()["user_id"]
+    assert finished["steps"][0]["completed_by_user_id"] == picker_id
+
     order = await client.get(f"{OUTBOUND}/{order_id}", headers=auth(token))
     assert order.status_code == 200, order.text
     assert order.json()["order_status"] == "completed"
