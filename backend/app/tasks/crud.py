@@ -10,7 +10,7 @@ from logging import Logger
 from fastapi import Request
 from app.logs import crud as audit_crud
 
-from sqlalchemy import Select, and_, func, or_, select
+from sqlalchemy import Select, and_, case, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload, selectinload
@@ -364,7 +364,10 @@ async def get_warehouse_tasks_queue(
         search_conditions = [
             InboundOrder.invoice_number.ilike(
                 f"%{escaped_search}%", escape="\\"
-            )
+            ),
+            OutboundOrder.invoice_number.ilike(
+                f"%{escaped_search}%", escape="\\"
+            ),
         ]
         if search.strip().isdigit():
             search_conditions.append(WarehouseTask.id == int(search.strip()))
@@ -376,7 +379,9 @@ async def get_warehouse_tasks_queue(
     count_stmt = (
         select(func.count(WarehouseTask.id))
         .select_from(WarehouseTask)
-        .join(InboundOrder, WarehouseTask.inbound_order_id == InboundOrder.id)
+        # outer join: завдання на відбір має вихідну накладну, а не прихідну
+        .outerjoin(InboundOrder, WarehouseTask.inbound_order_id == InboundOrder.id)
+        .outerjoin(OutboundOrder, WarehouseTask.outbound_order_id == OutboundOrder.id)
         .where(where_clause)
     )
     total_count: int = (await session.scalar(count_stmt)) or 0
@@ -402,6 +407,9 @@ async def get_warehouse_tasks_queue(
         .subquery()
     )
 
+    is_finished = WarehouseTask.task_status.in_(
+        (TaskStatus.COMPLETED, TaskStatus.CANCELED)
+    )
     queue_stmt: Select = (
         select(
             WarehouseTask,
@@ -414,20 +422,23 @@ async def get_warehouse_tasks_queue(
                 step_stats_subquery.c.total_actual_quantity, Decimal("0.00")
             ).label("total_actual_quantity"),
         )
-        .join(InboundOrder, WarehouseTask.inbound_order_id == InboundOrder.id)
+        .outerjoin(InboundOrder, WarehouseTask.inbound_order_id == InboundOrder.id)
+        .outerjoin(OutboundOrder, WarehouseTask.outbound_order_id == OutboundOrder.id)
         .outerjoin(
             step_stats_subquery,
             WarehouseTask.id == step_stats_subquery.c.task_id,
         )
         .where(where_clause)
         .options(
-            joinedload(
-                WarehouseTask.inbound_order,
-                innerjoin=True
-            ),
+            selectinload(WarehouseTask.inbound_order),
+            selectinload(WarehouseTask.outbound_order),
             selectinload(WarehouseTask.assignees),
         )
         .order_by(
+            # Активні завдання - першими; завершені й скасовані (коли їх просять
+            # у фільтрі) - після них, найсвіжіші зверху.
+            case((is_finished, 1), else_=0),
+            case((is_finished, WarehouseTask.completed_at)).desc().nulls_last(),
             WarehouseTask.priority.desc(),
             WarehouseTask.created_at.asc(),
             WarehouseTask.id.asc(),
@@ -929,6 +940,16 @@ async def _next_pending_step(
     ]
     pending.sort(key=lambda item: (item.step_order, item.id))
     return pending[0] if pending else None
+
+
+async def _next_pending_step_id(
+    task: WarehouseTask,
+    after_step: WarehouseTaskStep,
+) -> int | None:
+    """Номер наступного кроку для відповіді на скан (схема чекає id, а не об'єкт)."""
+
+    next_step = await _next_pending_step(task, after_step)
+    return next_step.id if next_step is not None else None
 
 
 def _ensure_task_open(task: WarehouseTask) -> None:
@@ -1542,9 +1563,24 @@ async def scan_pick_step(
         if step.shelf_confirmed_at is not None:
             raise StepStateError("Полицю цього кроку вже підтверджено")
         if target_shelf is None or scanned_shelf.id != target_shelf.id:
-            raise QrMismatchError(
-                "Відскановано не ту полицю: очікується "
-                f"{target_shelf.code if target_shelf else 'інша полиця'}"
+            # QrMismatchError приймає полиці, а не текст: раніше тут був TypeError (500).
+            scanned_rack = (
+                await session.get(Rack, scanned_shelf.rack_id)
+                if scanned_shelf.rack_id is not None
+                else None
+            )
+            scanned_label = (
+                f"{scanned_rack.code} · {scanned_shelf.code}"
+                if scanned_rack is not None
+                else scanned_shelf.code
+            )
+            expected_label = (
+                f"{rack_code} · {target_shelf.code}".lstrip(" ·")
+                if target_shelf is not None
+                else "інша полиця"
+            )
+            raise StepStateError(
+                f"Не та полиця: потрібна {expected_label}, відскановано {scanned_label}"
             )
         step.shelf_confirmed_at = datetime.now(tz=timezone.utc)
         _mark_task_started(task)
@@ -1553,7 +1589,7 @@ async def scan_pick_step(
             step,
             scanned_shelf,
             rack_code,
-            await _next_pending_step(task, step),
+            await _next_pending_step_id(task, step),
         )
 
     container: LpnContainer | None = await session.scalar(
@@ -1569,8 +1605,11 @@ async def scan_pick_step(
         raise StepStateError("Спершу відскануйте полицю, потім LPN")
 
     if step.lpn_container_id is not None and container.id != step.lpn_container_id:
-        raise QrMismatchError(
-            "Відскановано не той LPN-контейнер для цього кроку"
+        expected_lpn = await session.get(LpnContainer, step.lpn_container_id)
+        raise StepStateError(
+            "Не той LPN-контейнер: потрібен "
+            f"{expected_lpn.qr if expected_lpn is not None else 'інший'}, "
+            f"відскановано {container.qr}"
         )
     if step.lpn_accepted_at is not None:
         raise StepStateError("LPN цього кроку вже підтверджено")
@@ -1583,7 +1622,7 @@ async def scan_pick_step(
         step,
         target_shelf,
         rack_code,
-        await _next_pending_step(task, step),
+        await _next_pending_step_id(task, step),
     )
 
 
@@ -1592,14 +1631,25 @@ async def complete_pick_step(
     task: WarehouseTask,
     step_id: int,
     user_id: int,
+    actual_quantity: Decimal | None = None,
 ) -> WarehouseTask:
-    """Списує залишок за кроком відбору і завершує накладну на останньому."""
+    """Списує фактично відібране за кроком і завершує накладну на останньому.
 
-    step: WarehouseTaskStep | None = next(
-        (item for item in task.steps if item.id == step_id), None
+    ``actual_quantity`` - скільки комірник реально взяв: від 0 до планової
+    кількості кроку; не вказано - планова. Списується лише фактична
+    кількість, тож нестача видна в кроці як різниця планової й фактичної.
+    Контейнер, з якого забрали все, отримує статус «shipped».
+    """
+
+    _ensure_task_open(task)
+    _find_step(task, step_id)
+    # Блокуємо рядок кроку: два одночасні підтвердження не мають двічі списати товар.
+    step: WarehouseTaskStep = await session.scalar(
+        select(WarehouseTaskStep)
+        .where(WarehouseTaskStep.id == step_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
     )
-    if step is None:
-        raise StepNotFoundError(f"Step with ID {step_id} was not found")
     if step.step_status == TaskStepStatus.COMPLETED:
         raise StepStateError("Цей крок уже підтверджено")
     if step.shelf_confirmed_at is None:
@@ -1607,28 +1657,49 @@ async def complete_pick_step(
     if step.lpn_container_id is not None and step.lpn_accepted_at is None:
         raise StepStateError("Спершу відскануйте LPN цього кроку")
 
-    quantity: Decimal = Decimal(str(step.planned_quantity))
-    await stock_service.pick_from_shelf(
-        session,
-        task.warehouse_id,
-        product_id=step.product_id,
-        package_type=step.package_type or "box",
-        shelf_id=step.target_shelf_id,
-        quantity=quantity,
-        lpn_container_id=step.lpn_container_id,
-        user_id=user_id,
-        order_id=task.outbound_order_id,
+    planned: Decimal = Decimal(str(step.planned_quantity))
+    quantity: Decimal = (
+        planned if actual_quantity is None else Decimal(str(actual_quantity))
     )
+    if quantity > planned:
+        raise StepStateError(
+            f"Фактична кількість не може перевищувати заплановану ({planned})"
+        )
+
+    if quantity > 0:
+        try:
+            await stock_service.pick_from_shelf(
+                session,
+                task.warehouse_id,
+                product_id=step.product_id,
+                package_type=step.package_type or "box",
+                shelf_id=step.target_shelf_id,
+                quantity=quantity,
+                lpn_container_id=step.lpn_container_id,
+                user_id=user_id,
+                order_id=task.outbound_order_id,
+            )
+        except stock_service.InsufficientStockError as error:
+            available = error.shortages[0].available if error.shortages else Decimal("0")
+            raise StepStateError(
+                f"На полиці за обліком лише {available}; "
+                "вкажіть фактично відібрану кількість"
+            ) from error
 
     if step.lpn_container_id is not None:
-        container: LpnContainer | None = await session.get(
-            LpnContainer, step.lpn_container_id
+        container: LpnContainer | None = await session.scalar(
+            select(LpnContainer)
+            .where(LpnContainer.id == step.lpn_container_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
         )
         if container is not None:
             left: Decimal = max(
                 Decimal("0"), Decimal(str(container.quantity)) - quantity
             )
             container.quantity = left
+            if left == 0:
+                container.status = LpnStatus.SHIPPED
 
     step.actual_quantity = quantity
     step.step_status = TaskStepStatus.COMPLETED

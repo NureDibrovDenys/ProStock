@@ -1,5 +1,6 @@
 import { useQuery, type UseQueryResult } from '@tanstack/react-query';
-import { ExternalLink, History, X } from 'lucide-react';
+import { ExternalLink, History, QrCode, X } from 'lucide-react';
+import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { LPN_STATUS_LABELS, PACKAGE_LABELS, inboundNumber } from '../../api/orders';
 import type { PackageType, Shelf, ShelfStockItem } from '../../api/types';
@@ -10,6 +11,7 @@ import { plural } from '../../lib/format';
 import { movementHistoryLink } from '../../lib/logs';
 import { formatQuantity } from '../../lib/stock';
 import { Button } from '../Button';
+import { LpnQrModal, type LpnQrTarget } from '../LpnQrModal';
 import { shelfLocation } from '../labels/labelData';
 import { ErrorState, LoadingState, ProgressBar } from '../ui';
 import styles from './RackPanel.module.css';
@@ -127,6 +129,7 @@ function ShelfContentsView({
     queryFn: () => getShelfContents(warehouseId, rackCode, shelf.shelf_id),
   });
   const location = shelfLocation(rackCode, shelf.shelf_code);
+  const [qrLpn, setQrLpn] = useState<LpnQrTarget | null>(null);
   const items = query.data?.items ?? [];
   // Фактичний залишок - у items; тут лише контейнери, під які місце зарезервоване, але товару ще немає
   const pending = (query.data?.lpn_containers ?? []).filter((lpn) => lpn.status !== 'stored');
@@ -172,7 +175,22 @@ function ShelfContentsView({
       {items.length > 0 && (
         <ul className={styles.items} aria-label={`Товари на полиці ${location}`}>
           {items.map((item) => (
-            <ShelfItem key={item.stock_item_id} item={item} canSeeHistory={canSeeHistory} />
+            <ShelfItem
+              key={item.stock_item_id}
+              item={item}
+              canSeeHistory={canSeeHistory}
+              onShowQr={() =>
+                item.lpn_qr &&
+                setQrLpn({
+                  qr: item.lpn_qr,
+                  productName: item.product_name,
+                  skuCode: item.sku_code,
+                  quantity: formatQuantity(item.quantity),
+                  location,
+                  orderNumber: item.inbound_order_id !== null ? inboundNumber(item.inbound_order_id) : null,
+                })
+              }
+            />
           ))}
         </ul>
       )}
@@ -193,11 +211,21 @@ function ShelfContentsView({
           </ul>
         </div>
       )}
+
+      {qrLpn && <LpnQrModal lpn={qrLpn} onClose={() => setQrLpn(null)} />}
     </div>
   );
 }
 
-function ShelfItem({ item, canSeeHistory }: { item: ShelfStockItem; canSeeHistory: boolean }) {
+function ShelfItem({
+  item,
+  canSeeHistory,
+  onShowQr,
+}: {
+  item: ShelfStockItem;
+  canSeeHistory: boolean;
+  onShowQr: () => void;
+}) {
   // Партія - номер документа постачальника; поруч наш номер ПН-…, як у списку накладних
   const canOpenOrders = useAuth().can('orders_manage');
   // Значення партії й LPN ведуть до їхньої історії - так само, як клік по них у журналі
@@ -243,9 +271,22 @@ function ShelfItem({ item, canSeeHistory }: { item: ShelfStockItem; canSeeHistor
         </dd>
         <dt>LPN</dt>
         <dd>
-          {item.lpn_qr
-            ? value(item.lpn_qr, movementHistoryLink({ term: item.lpn_qr }), 'Увесь шлях цього контейнера')
-            : '—'}
+          {item.lpn_qr ? (
+            <>
+              {value(item.lpn_qr, movementHistoryLink({ term: item.lpn_qr }), 'Увесь шлях цього контейнера')}
+              <button
+                type="button"
+                className={styles.qrButton}
+                onClick={onShowQr}
+                title="Показати QR контейнера"
+                aria-label={`Показати QR контейнера ${item.lpn_qr}`}
+              >
+                <QrCode size={14} aria-hidden />
+              </button>
+            </>
+          ) : (
+            '—'
+          )}
         </dd>
       </dl>
       {canSeeHistory && (

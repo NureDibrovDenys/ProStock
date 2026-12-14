@@ -12,7 +12,6 @@ import {
   getAvailableStock,
   getOutboundOrder,
   outboundNumber,
-  postOutboundOrder,
   updateOutboundOrder,
 } from '../api/orders';
 import { getProduct } from '../api/products';
@@ -274,14 +273,20 @@ function OutboundOrderForm({ order, products }: { order: OutboundOrder | null; p
         planned_shipment_date: fromDateInput(header.date),
         items: toItems(lines),
       };
-      const target = order ?? (await createOutboundOrder(payload));
-      return postOutboundOrder(target.outbound_order_id);
+      // Проведення = старт відбору: товар списується не одразу, а на кроках
+      // комірника в мобільному застосунку (як розміщення прихідної накладної).
+      const target = order
+        ? await updateOutboundOrder(order.outbound_order_id, payload)
+        : await createOutboundOrder(payload);
+      await createPickTaskFromOutboundOrder(target.outbound_order_id, {});
+      return target;
     },
-    onSuccess: (result) => {
+    onSuccess: (saved) => {
       void queryClient.invalidateQueries({ queryKey: ['outbound-orders'] });
       void queryClient.invalidateQueries({ queryKey: ['orders'] });
-      void queryClient.invalidateQueries({ queryKey: ['stock'] });
-      toast.success(`Накладну ${outboundNumber(result.order_id)} проведено`);
+      void queryClient.invalidateQueries({ queryKey: ['outbound-order', saved.outbound_order_id] });
+      void queryClient.invalidateQueries({ queryKey: ['pick-task', saved.outbound_order_id] });
+      toast.success(`Накладну ${outboundNumber(saved.outbound_order_id)} проведено: сформовано завдання на відбір`);
       navigate('/orders');
     },
     onError: (error) => {
@@ -408,6 +413,15 @@ function OutboundOrderForm({ order, products }: { order: OutboundOrder | null; p
         <p className={styles.info}>
           Накладна вже в статусі «{ORDER_STATUS_LABELS[status]}» - редагувати можна лише чернетки.
         </p>
+      )}
+
+      {order && (
+        <PickTaskPanel
+          orderId={order.outbound_order_id}
+          // Для чернетки завдання формує кнопка «Провести накладну»; тут -
+          // лише якщо проведена накладна лишилась без завдання (його скасували).
+          canCreate={order.order_status === 'in_progress'}
+        />
       )}
 
       <div className={styles.layout}>
@@ -636,15 +650,6 @@ function OutboundOrderForm({ order, products }: { order: OutboundOrder | null; p
           )}
         </aside>
       </div>
-
-      {order && (
-        <PickTaskPanel
-          orderId={order.outbound_order_id}
-          canCreate={
-            order.order_status === 'draft' || order.order_status === 'in_progress'
-          }
-        />
-      )}
 
       {}
       <div className={cx(styles.card, styles.actions)}>

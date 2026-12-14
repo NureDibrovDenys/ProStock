@@ -157,7 +157,7 @@ class FakeTasksApi implements TasksApi {
   }
 
   @override
-  Future<WarehouseTask> completeStep(int taskId, int stepId) async {
+  Future<WarehouseTask> completeStep(int taskId, int stepId, {String? actualQuantity}) async {
     final step = _step(stepId);
     if (step['lpn_accepted_at'] == null || step['shelf_confirmed_at'] == null) {
       throw const ApiException('Спершу відскануйте LPN', statusCode: 409);
@@ -286,7 +286,13 @@ void main() {
     await tester.tap(find.text('Виконано'));
     await tester.pumpAndSettle();
 
-    expect(api.queueRequests.first, isNull);
+    // «Усі» - активні й виконані (без скасованих)
+    expect(api.queueRequests.first, [
+      TaskStatus.queued,
+      TaskStatus.assigned,
+      TaskStatus.inProgress,
+      TaskStatus.completed,
+    ]);
     expect(api.queueRequests.last, [TaskStatus.completed]);
   });
 

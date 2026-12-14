@@ -24,7 +24,8 @@ abstract interface class TasksApi {
   /// Друге сканування кроку: QR цільової полиці.
   Future<ScanResult> scan(int taskId, int stepId, String qr);
 
-  Future<WarehouseTask> completeStep(int taskId, int stepId);
+  /// [actualQuantity] - для відбору: скільки фактично взято (0..планова).
+  Future<WarehouseTask> completeStep(int taskId, int stepId, {String? actualQuantity});
 
   /// Полиці стелажа із заповненістю — список біля цільової полиці.
   Future<List<ShelfInfo>> rackShelves(int warehouseId, String rackCode);
@@ -123,11 +124,13 @@ class TasksRepository implements TasksApi {
 
   /// Підтверджує крок; коли всі кроки виконані - завдання стає completed.
   @override
-  Future<WarehouseTask> completeStep(int taskId, int stepId) async {
+  Future<WarehouseTask> completeStep(int taskId, int stepId, {String? actualQuantity}) async {
     try {
       final response = await _api.dio.post<Map<String, dynamic>>(
         '/tasks/$taskId/steps/$stepId/complete',
-        data: const <String, dynamic>{},
+        data: actualQuantity == null
+            ? const <String, dynamic>{}
+            : <String, dynamic>{'actual_quantity': actualQuantity},
       );
       return WarehouseTask.fromJson(response.data!);
     } on DioException catch (e) {
