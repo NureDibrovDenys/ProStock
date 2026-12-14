@@ -7,6 +7,7 @@ import '../../core/api_exception.dart';
 import '../../core/theme.dart';
 import '../shelves/shelf_contents.dart';
 import '../shelves/shelf_contents_screen.dart';
+import 'pick_quantity.dart';
 import 'qr_scan_screen.dart';
 import 'task_models.dart';
 import 'tasks_repository.dart';
@@ -44,11 +45,51 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
   List<ShelfInfo> _shelves = const [];
   String? _shelvesRack;
 
+  /// Фактично відібрана кількість на кроці відбору.
+  TextEditingController? _quantity;
+  int? _quantityStepId;
+
   @override
   void initState() {
     super.initState();
     _load();
   }
+
+  @override
+  void dispose() {
+    _quantity?.dispose();
+    super.dispose();
+  }
+
+  /// Поле кількості свого кроку: для нового кроку - новий контролер з плановою кількістю.
+  /// Новий створюємо, а не переписуємо старий, бо це відбувається під час build.
+  TextEditingController _quantityFor(WarehouseTaskStep step) {
+    final current = _quantity;
+    if (current != null && _quantityStepId == step.id) return current;
+    final created = TextEditingController(text: formatQuantity(step.plannedQuantity));
+    _quantity = created;
+    _quantityStepId = step.id;
+    if (current != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => current.dispose());
+    }
+    return created;
+  }
+
+  Future<void> _completeStep(WarehouseTask task, WarehouseTaskStep step) async {
+    String? actual;
+    if (task.isPicking) {
+      final text = _quantityFor(step).text;
+      if (validatePickQuantity(text, step.plannedQuantity) != null) return;
+      actual = normalizeQuantity(text);
+    }
+    await _run(
+      () => widget.repository.completeStep(task.id, step.id, actualQuantity: actual),
+    );
+  }
+
+  /// Завдання ще не взяли в роботу: спершу «Взяти в роботу», потім скани.
+  bool _awaitingStart(WarehouseTask task) =>
+      task.status == TaskStatus.queued || task.status == TaskStatus.assigned;
 
   Future<void> _load() async {
     setState(() => _error = null);
@@ -131,7 +172,19 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
       _scanError = null;
     });
     try {
-      if (isLpn) {
+      if (task.isPicking) {
+        // Відбір: полицю й LPN перевіряє один ендпоінт, спершу полиця.
+        final result = await widget.repository.scan(task.id, step.id, value);
+        if (!mounted) return;
+        setState(() {
+          _task = task.withStep(
+            isLpn
+                ? step.copyWith(lpnAcceptedAt: DateTime.now())
+                : step.copyWith(shelfConfirmedAt: DateTime.now()),
+          );
+          if (!isLpn) _scan = result;
+        });
+      } else if (isLpn) {
         final result = await widget.repository.acceptLpn(task.id, step.id, value);
         if (!mounted) return;
         setState(() {
@@ -324,8 +377,7 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
                   _Banner(text: _error!, tone: _BannerTone.error),
                   const SizedBox(height: 12),
                 ],
-                if (task.status == TaskStatus.queued ||
-                    task.status == TaskStatus.assigned) ...[
+                if (_awaitingStart(task)) ...[
                   FilledButton.icon(
                     onPressed: _busy
                         ? null
@@ -378,7 +430,9 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
                   ),
                 ],
                 const SizedBox(height: 16),
-                if (current != null) ...[
+                // Сканувати й підтверджувати можна лише взяте в роботу завдання,
+                // щоб випадковий скан не закріпив його за комірником.
+                if (current != null && !_awaitingStart(task)) ...[
                   if (current.phase == StepPhase.lpn ||
                       current.phase == StepPhase.shelf) ...[
                     FilledButton.icon(
@@ -392,20 +446,33 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
                     ),
                     const SizedBox(height: 8),
                   ],
+                  if (task.isPicking && current.phase == StepPhase.confirm) ...[
+                    PickQuantityField(
+                      controller: _quantityFor(current),
+                      plannedQuantity: current.plannedQuantity,
+                      enabled: !_busy,
+                      onChanged: (_) => setState(() {}),
+                    ),
+                    const SizedBox(height: 12),
+                  ],
                   FilledButton.icon(
-                    onPressed: _busy || current.phase != StepPhase.confirm
+                    onPressed: _busy ||
+                            current.phase != StepPhase.confirm ||
+                            (task.isPicking &&
+                                validatePickQuantity(
+                                      _quantityFor(current).text,
+                                      current.plannedQuantity,
+                                    ) !=
+                                    null)
                         ? null
-                        : () => _run(
-                              () => widget.repository
-                                  .completeStep(task.id, current.id),
-                            ),
+                        : () => _completeStep(task, current),
                     style: FilledButton.styleFrom(
                       backgroundColor: AppColors.success,
                       disabledBackgroundColor: AppColors.border,
                       disabledForegroundColor: AppColors.muted,
                     ),
                     icon: const Icon(Icons.check),
-                    label: const Text('Підтвердити крок'),
+                    label: Text(task.isPicking ? 'Підтвердити відбір' : 'Підтвердити крок'),
                   ),
                   const SizedBox(height: 8),
                   OutlinedButton.icon(
@@ -537,9 +604,37 @@ class _CurrentStepCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final shelfCode = step.targetShelfCode ?? '—';
     final lpnQr = step.lpnQr;
-    final title = lpnQr != null
-        ? 'Перенесіть контейнер $lpnQr на полицю $shelfCode'
-        : 'Розмістіть ${step.productName} на полицю $shelfCode';
+    final quantity = formatQuantity(step.plannedQuantity);
+    final title = step.isPicking
+        ? lpnQr != null
+            ? 'Візьміть $quantity од. з контейнера $lpnQr на полиці $shelfCode'
+            : 'Візьміть $quantity од. ${step.productName} з полиці $shelfCode'
+        : lpnQr != null
+            ? 'Перенесіть контейнер $lpnQr на полицю $shelfCode'
+            : 'Розмістіть ${step.productName} на полицю $shelfCode';
+    final shelfBox = _PlaceBox(
+      label: step.isPicking ? 'ЗВІДКИ' : 'КУДИ',
+      value: step.targetShelfQr ?? shelfCode,
+      color: AppColors.warningChip.withValues(alpha: 0.25),
+      textColor: AppColors.warningChipText,
+      borderColor: AppColors.warning,
+    );
+    final zoneBox = _PlaceBox(
+      label: step.isPicking ? 'КУДИ' : 'ЗВІДКИ',
+      value: step.isPicking ? 'Зона відвантаження' : 'Зона приймання',
+      color: AppColors.background,
+      textColor: AppColors.text,
+    );
+    final lpnCheck = _ScanCheck(
+      done: step.lpnAcceptedAt != null,
+      label: '${step.isPicking ? 2 : 1}. LPN ${lpnQr ?? ''}',
+      doneLabel: step.isPicking ? 'Контейнер знайдено' : 'LPN прийнято',
+    );
+    final shelfCheck = _ScanCheck(
+      done: step.shelfConfirmedAt != null,
+      label: '${step.hasLpn ? (step.isPicking ? '1. ' : '2. ') : ''}Полиця $shelfCode',
+      doneLabel: 'Полицю підтверджено скануванням',
+    );
 
     return Container(
       padding: const EdgeInsets.all(16),
@@ -574,27 +669,12 @@ class _CurrentStepCard extends StatelessWidget {
           const SizedBox(height: 12),
           Row(
             children: [
-              Expanded(
-                child: _PlaceBox(
-                  label: 'ЗВІДКИ',
-                  value: 'Зона приймання',
-                  color: AppColors.background,
-                  textColor: AppColors.text,
-                ),
-              ),
+              Expanded(child: step.isPicking ? shelfBox : zoneBox),
               const Padding(
                 padding: EdgeInsets.symmetric(horizontal: 8),
                 child: Icon(Icons.arrow_forward, size: 18, color: AppColors.muted),
               ),
-              Expanded(
-                child: _PlaceBox(
-                  label: 'КУДИ',
-                  value: step.targetShelfQr ?? shelfCode,
-                  color: AppColors.warningChip.withValues(alpha: 0.25),
-                  textColor: AppColors.warningChipText,
-                  borderColor: AppColors.warning,
-                ),
-              ),
+              Expanded(child: step.isPicking ? zoneBox : shelfBox),
             ],
           ),
           const SizedBox(height: 12),
@@ -604,21 +684,17 @@ class _CurrentStepCard extends StatelessWidget {
           ),
           const SizedBox(height: 2),
           Text(
-            '${step.plannedQuantity} од.${step.packageType.isNotEmpty ? ' · ${step.packageType}' : ''}',
+            '$quantity од.${step.packageType.isNotEmpty ? ' · ${step.packageType}' : ''}',
             style: const TextStyle(color: AppColors.muted, fontSize: 12),
           ),
           const SizedBox(height: 10),
-          if (step.hasLpn)
-            _ScanCheck(
-              done: step.lpnAcceptedAt != null,
-              label: '1. LPN ${lpnQr ?? ''}',
-              doneLabel: 'LPN прийнято',
-            ),
-          _ScanCheck(
-            done: step.shelfConfirmedAt != null,
-            label: '${step.hasLpn ? '2. ' : ''}Полиця $shelfCode',
-            doneLabel: 'Полицю підтверджено скануванням',
-          ),
+          if (step.isPicking) ...[
+            shelfCheck,
+            if (step.hasLpn) lpnCheck,
+          ] else ...[
+            if (step.hasLpn) lpnCheck,
+            shelfCheck,
+          ],
         ],
       ),
     );
@@ -932,6 +1008,15 @@ class _CompletedView extends StatelessWidget {
                   _StatCard(value: '$mismatches', label: 'розбіжностей'),
                 ],
               ),
+              if (task.shortageSteps.isNotEmpty) ...[
+                const SizedBox(height: 16),
+                _Banner(
+                  text: 'Відібрано не все: нестача в '
+                      '${task.shortageSteps.length} з ${task.steps.length} кроків. '
+                      'Повідомте менеджера складу.',
+                  tone: _BannerTone.warning,
+                ),
+              ],
               const Spacer(),
               FilledButton.icon(
                 onPressed: onDone,

@@ -56,18 +56,28 @@ TaskStepStatus parseStepStatus(String value) => switch (value) {
     };
 
 /// Де зараз LPN-контейнер кроку.
-enum LpnStatus { planned, received, stored, canceled }
+enum LpnStatus { planned, received, stored, canceled, shipped }
 
 LpnStatus? parseLpnStatus(String? value) => switch (value) {
       'planned' => LpnStatus.planned,
       'received' => LpnStatus.received,
       'stored' => LpnStatus.stored,
       'canceled' => LpnStatus.canceled,
+      'shipped' => LpnStatus.shipped,
       _ => null,
     };
 
-/// Фаза кроку з LPN: спершу контейнер, потім полиця, потім підтвердження.
+/// Фаза кроку. Розміщення: LPN → полиця → підтвердження;
+/// відбір: полиця → LPN → кількість і підтвердження.
 enum StepPhase { lpn, shelf, confirm, done }
+
+/// Кількість з API (`"6.000"`) для показу й поля вводу: `6`, `2.5`.
+String formatQuantity(String raw) {
+  final value = double.tryParse(raw.replaceAll(',', '.'));
+  if (value == null) return raw;
+  if (value == value.roundToDouble()) return value.toInt().toString();
+  return value.toString();
+}
 
 /// Один крок розміщення: один LPN-контейнер, його товар, кількість і цільова полиця.
 class WarehouseTaskStep {
@@ -89,10 +99,15 @@ class WarehouseTaskStep {
     this.lpnStatus,
     this.lpnAcceptedAt,
     this.shelfConfirmedAt,
+    this.isPicking = false,
   });
 
-  factory WarehouseTaskStep.fromJson(Map<String, dynamic> json) {
+  factory WarehouseTaskStep.fromJson(
+    Map<String, dynamic> json, {
+    bool isPicking = false,
+  }) {
     return WarehouseTaskStep(
+      isPicking: isPicking,
       id: json['step_id'] as int,
       productName: json['product_name'] as String? ?? '',
       skuCode: json['sku_code'] as String? ?? '',
@@ -137,6 +152,9 @@ class WarehouseTaskStep {
   /// Порядок виконання, який порахував бекенд (ABC + відстань до входу).
   final int order;
 
+  /// Крок відбору: товар беруть з полиці, а не кладуть на неї.
+  final bool isPicking;
+
   bool get isPending => status == TaskStepStatus.pending;
 
   bool get hasLpn => lpnContainerId != null;
@@ -144,9 +162,22 @@ class WarehouseTaskStep {
   /// З якої фази продовжувати крок (стан зберігається на сервері).
   StepPhase get phase {
     if (!isPending) return StepPhase.done;
+    if (isPicking) {
+      if (shelfConfirmedAt == null) return StepPhase.shelf;
+      if (hasLpn && lpnAcceptedAt == null) return StepPhase.lpn;
+      return StepPhase.confirm;
+    }
     if (hasLpn && lpnAcceptedAt == null) return StepPhase.lpn;
     if (shelfConfirmedAt == null) return StepPhase.shelf;
     return StepPhase.confirm;
+  }
+
+  /// Скільки не вистачило у виконаному кроці відбору (0 - відібрано все).
+  double get shortage {
+    if (!isPicking || status != TaskStepStatus.completed) return 0;
+    final planned = double.tryParse(plannedQuantity) ?? 0;
+    final actual = double.tryParse(actualQuantity) ?? 0;
+    return planned > actual ? planned - actual : 0;
   }
 
   WarehouseTaskStep copyWith({
@@ -172,6 +203,7 @@ class WarehouseTaskStep {
       lpnStatus: lpnStatus ?? this.lpnStatus,
       lpnAcceptedAt: lpnAcceptedAt ?? this.lpnAcceptedAt,
       shelfConfirmedAt: shelfConfirmedAt ?? this.shelfConfirmedAt,
+      isPicking: isPicking,
     );
   }
 }
@@ -195,8 +227,14 @@ class WarehouseTask {
   });
 
   factory WarehouseTask.fromJson(Map<String, dynamic> json) {
+    final type = parseTaskType(json['task_type'] as String? ?? 'putaway');
     final steps = (json['steps'] as List<dynamic>? ?? [])
-        .map((item) => WarehouseTaskStep.fromJson(item as Map<String, dynamic>))
+        .map(
+          (item) => WarehouseTaskStep.fromJson(
+            item as Map<String, dynamic>,
+            isPicking: type == TaskType.picking,
+          ),
+        )
         .toList()
       ..sort((a, b) => a.order.compareTo(b.order));
 
@@ -209,7 +247,7 @@ class WarehouseTask {
       status: parseTaskStatus(json['task_status'] as String? ?? 'new'),
       priority: json['priority'] as int? ?? 1,
       steps: steps,
-      type: parseTaskType(json['task_type'] as String? ?? 'putaway'),
+      type: type,
       createdAt: DateTime.tryParse(json['created_at'] as String? ?? ''),
       inboundOrderId: json['inbound_order_id'] as int? ?? 0,
       warehouseId: json['warehouse_id'] as int? ?? 0,
@@ -240,6 +278,19 @@ class WarehouseTask {
       : queueDoneSteps ?? 0;
 
   double get progress => totalSteps == 0 ? 0 : completedSteps / totalSteps;
+
+  bool get isPicking => type == TaskType.picking;
+
+  /// Кроки відбору, де взяли менше запланованого.
+  List<WarehouseTaskStep> get shortageSteps =>
+      [for (final step in steps) if (step.shortage > 0) step];
+
+  WarehouseTaskStep? stepById(int stepId) {
+    for (final step in steps) {
+      if (step.id == stepId) return step;
+    }
+    return null;
+  }
 
   /// Те саме завдання з оновленим кроком (після сканування LPN чи полиці).
   WarehouseTask withStep(WarehouseTaskStep updated) {

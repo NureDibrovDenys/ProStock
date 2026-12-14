@@ -7,6 +7,7 @@ import 'package:mobile_scanner/mobile_scanner.dart';
 
 import '../../core/api_exception.dart';
 import '../../core/theme.dart';
+import 'pick_quantity.dart';
 import 'qr_frame.dart';
 import 'task_models.dart';
 import 'tasks_repository.dart';
@@ -72,15 +73,21 @@ class _ScannerScreenState extends State<ScannerScreen> {
   WarehouseTaskStep? _doneStep;
   bool _taskCompleted = false;
 
+  /// Фактично відібрана кількість (лише для відбору) і крок, для якого її введено.
+  TextEditingController? _quantity;
+  int? _quantityStepId;
+
   @override
   void initState() {
     super.initState();
     if (_cameraSupported) {
+      // Камеру запускає сам віджет MobileScanner, коли з'явиться на екрані;
+      // ручний start() тут падав із controllerNotAttached.
       _camera = MobileScannerController(
         formats: const [BarcodeFormat.qrCode],
         facing: CameraFacing.back,
+        autoStart: widget.isActive,
       );
-      if (widget.isActive) _camera!.start();
     }
     _load();
   }
@@ -100,7 +107,24 @@ class _ScannerScreenState extends State<ScannerScreen> {
   @override
   void dispose() {
     _camera?.dispose();
+    _quantity?.dispose();
     super.dispose();
+  }
+
+  bool get _isPicking => _task?.isPicking ?? false;
+
+  /// Поле кількості свого кроку: для нового кроку - новий контролер з плановою кількістю.
+  /// Новий створюємо, а не переписуємо старий, бо це відбувається під час build.
+  TextEditingController _quantityFor(WarehouseTaskStep step) {
+    final current = _quantity;
+    if (current != null && _quantityStepId == step.id) return current;
+    final created = TextEditingController(text: formatQuantity(step.plannedQuantity));
+    _quantity = created;
+    _quantityStepId = step.id;
+    if (current != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => current.dispose());
+    }
+    return created;
   }
 
   bool get _stepDone => _doneStep != null;
@@ -148,15 +172,12 @@ class _ScannerScreenState extends State<ScannerScreen> {
         _ => null,
       };
 
-  /// Активне завдання з невиконаним кроком: спершу те, що вже в роботі.
+  /// Активне завдання з невиконаним кроком - лише те, що комірник уже взяв у роботу.
+  /// Нові завдання з черги сканер не підхоплює: інакше скан полиці «просто подивитись»
+  /// закріпив би чуже завдання за комірником.
   Future<WarehouseTask?> _findActiveTask() async {
     final page = await widget.repository.queue();
-    final candidates = [
-      ...page.items.where((task) => task.status == TaskStatus.inProgress),
-      ...page.items.where(
-        (task) => task.status != TaskStatus.inProgress && !task.status.isFinished,
-      ),
-    ];
+    final candidates = page.items.where((task) => task.status == TaskStatus.inProgress);
     for (final candidate in candidates) {
       if (candidate.totalSteps > 0 && candidate.completedSteps >= candidate.totalSteps) {
         continue;
@@ -230,7 +251,22 @@ class _ScannerScreenState extends State<ScannerScreen> {
     });
 
     try {
-      if (phase == StepPhase.lpn) {
+      if (_isPicking) {
+        // Відбір: і полицю, і LPN перевіряє один ендпоінт, порядок - полиця, потім LPN.
+        final result = await widget.repository.scan(task.id, step.id, value);
+        if (!mounted) return;
+        HapticFeedback.mediumImpact();
+        setState(() {
+          _task = task.withStep(
+            phase == StepPhase.shelf
+                ? step.copyWith(shelfConfirmedAt: DateTime.now())
+                : step.copyWith(lpnAcceptedAt: DateTime.now()),
+          );
+          if (phase == StepPhase.shelf) _shelfResult = result;
+          _state = _ScanState.success;
+          _busy = false;
+        });
+      } else if (phase == StepPhase.lpn) {
         final result = await widget.repository.acceptLpn(task.id, step.id, value);
         if (!mounted) return;
         HapticFeedback.mediumImpact();
@@ -258,18 +294,32 @@ class _ScannerScreenState extends State<ScannerScreen> {
     }
   }
 
-  /// Третя фаза: обидва сканування є, товар LPN зараховується на полицю.
+  /// Третя фаза: обидва сканування є. Розміщення - товар LPN зараховується на полицю;
+  /// відбір - списується фактично взята кількість.
   Future<void> _confirmStep() async {
     final task = _task;
     final step = _step;
     if (task == null || step == null || _busy) return;
+    String? actual;
+    if (_isPicking) {
+      final text = _quantityFor(step).text;
+      if (validatePickQuantity(text, step.plannedQuantity) != null) {
+        setState(() {});
+        return;
+      }
+      actual = normalizeQuantity(text);
+    }
     setState(() => _busy = true);
     try {
-      final updated = await widget.repository.completeStep(task.id, step.id);
+      final updated = await widget.repository.completeStep(
+        task.id,
+        step.id,
+        actualQuantity: actual,
+      );
       if (!mounted) return;
       HapticFeedback.mediumImpact();
       setState(() {
-        _doneStep = step;
+        _doneStep = updated.stepById(step.id) ?? step;
         _taskCompleted = updated.currentStep == null;
         _task = updated;
         _state = _ScanState.success;
@@ -404,12 +454,18 @@ class _ScannerScreenState extends State<ScannerScreen> {
       _ScanState.error => 'Не збігається',
     };
     final pillText = _stepDone
-        ? 'Товар на полиці'
-        : switch (_phase) {
-            StepPhase.lpn => 'Крок 1/3 · LPN $_expectedCode',
-            StepPhase.shelf => 'Крок 2/3 · полиця $_expectedCode',
-            StepPhase.confirm || StepPhase.done => 'Крок 3/3 · підтвердження',
-          };
+        ? (_isPicking ? 'Товар відібрано' : 'Товар на полиці')
+        : _isPicking
+            ? switch (_phase) {
+                StepPhase.shelf => 'Крок 1/3 · полиця $_expectedCode',
+                StepPhase.lpn => 'Крок 2/3 · LPN $_expectedCode',
+                StepPhase.confirm || StepPhase.done => 'Крок 3/3 · кількість',
+              }
+            : switch (_phase) {
+                StepPhase.lpn => 'Крок 1/3 · LPN $_expectedCode',
+                StepPhase.shelf => 'Крок 2/3 · полиця $_expectedCode',
+                StepPhase.confirm || StepPhase.done => 'Крок 3/3 · підтвердження',
+              };
 
     return Column(
       children: [
@@ -539,7 +595,9 @@ class _ScannerScreenState extends State<ScannerScreen> {
               ..._errorSheet()
             else if (_phase == StepPhase.confirm)
               ..._confirmSheet()
-            else if (_phase == StepPhase.shelf && _state == _ScanState.success)
+            else if (_isPicking && _phase == StepPhase.lpn && _state == _ScanState.success)
+              ..._shelfOkSheet()
+            else if (!_isPicking && _phase == StepPhase.shelf && _state == _ScanState.success)
               ..._lpnOkSheet()
             else
               ..._idleSheet(),
@@ -553,8 +611,11 @@ class _ScannerScreenState extends State<ScannerScreen> {
   Widget _stepSummary() {
     final step = _step;
     if (step == null) return const SizedBox.shrink();
+    final quantity = formatQuantity(step.plannedQuantity);
     return Text(
-      '${step.productName} · ${step.plannedQuantity} од.',
+      _isPicking
+          ? '${step.productName} · взяти $quantity од.'
+          : '${step.productName} · $quantity од.',
       style: const TextStyle(color: AppColors.muted, fontSize: 12),
     );
   }
@@ -644,24 +705,61 @@ class _ScannerScreenState extends State<ScannerScreen> {
     ];
   }
 
-  /// Обидва сканування є: лишилося підтвердити крок.
-  List<Widget> _confirmSheet() {
-    final result = _shelfResult;
+  /// Відбір: полицю підтверджено, тепер візьміть потрібний контейнер.
+  List<Widget> _shelfOkSheet() {
     return [
       _SheetBanner(
         title: 'Полицю підтверджено',
-        subtitle: result == null
-            ? 'Полиця $_shelfLabel'
-            : 'Полиця ${result.rackCode} · ${result.shelfCode}',
+        subtitle: 'Полиця $_shelfLabel · знайдіть контейнер ${_step?.lpnQr ?? ''}',
         isError: false,
       ),
       const SizedBox(height: 8),
       _stepSummary(),
       const SizedBox(height: 12),
       FilledButton.icon(
-        onPressed: _busy ? null : _confirmStep,
+        onPressed: _busy ? null : _reset,
+        icon: const Icon(Icons.photo_camera, size: 18),
+        label: const Text('Сканувати LPN'),
+      ),
+    ];
+  }
+
+  /// Обидва сканування є: лишилося підтвердити крок (для відбору - з кількістю).
+  List<Widget> _confirmSheet() {
+    final result = _shelfResult;
+    final step = _step;
+    final quantity = _isPicking && step != null ? _quantityFor(step) : null;
+    return [
+      _SheetBanner(
+        title: _isPicking && step?.hasLpn == true ? 'Контейнер знайдено' : 'Полицю підтверджено',
+        subtitle: _isPicking && step?.hasLpn == true
+            ? '${step!.lpnQr} · полиця $_shelfLabel'
+            : result == null
+                ? 'Полиця $_shelfLabel'
+                : 'Полиця ${result.rackCode} · ${result.shelfCode}',
+        isError: false,
+      ),
+      const SizedBox(height: 8),
+      _stepSummary(),
+      const SizedBox(height: 12),
+      if (quantity != null && step != null) ...[
+        PickQuantityField(
+          controller: quantity,
+          plannedQuantity: step.plannedQuantity,
+          enabled: !_busy,
+          onChanged: (_) => setState(() {}),
+        ),
+        const SizedBox(height: 12),
+      ],
+      FilledButton.icon(
+        onPressed: _busy ||
+                (quantity != null &&
+                    step != null &&
+                    validatePickQuantity(quantity.text, step.plannedQuantity) != null)
+            ? null
+            : _confirmStep,
         icon: const Icon(Icons.check, size: 18),
-        label: const Text('Підтвердити крок'),
+        label: Text(_isPicking ? 'Підтвердити відбір' : 'Підтвердити крок'),
       ),
     ];
   }
@@ -712,9 +810,11 @@ class _ScannerScreenState extends State<ScannerScreen> {
     return [
       _SheetBanner(
         title: _taskCompleted ? 'Завдання виконано' : 'Крок підтверджено',
-        subtitle: _taskCompleted
-            ? 'Усі контейнери на полицях'
-            : 'Товар зараховано на полицю',
+        subtitle: _isPicking
+            ? (_taskCompleted ? 'Усі позиції накладної відібрано' : 'Товар відібрано з полиці')
+            : _taskCompleted
+                ? 'Усі контейнери на полицях'
+                : 'Товар зараховано на полицю',
         isError: false,
       ),
       const SizedBox(height: 12),
@@ -733,9 +833,23 @@ class _ScannerScreenState extends State<ScannerScreen> {
             ),
             const SizedBox(height: 2),
             Text(
-              '${done.productName} · ${done.plannedQuantity} од. → $shelf',
+              done.isPicking
+                  ? '${done.productName} · ${formatQuantity(done.actualQuantity)} з '
+                      '${formatQuantity(done.plannedQuantity)} од. ← $shelf'
+                  : '${done.productName} · ${done.plannedQuantity} од. → $shelf',
               style: const TextStyle(color: AppColors.muted, fontSize: 12),
             ),
+            if (done.shortage > 0) ...[
+              const SizedBox(height: 4),
+              Text(
+                'Нестача ${formatQuantity(done.shortage.toString())} од.',
+                style: const TextStyle(
+                  color: AppColors.warningChipText,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
           ],
         ),
       ),

@@ -42,9 +42,15 @@ extension _QueueFilterLabel on _QueueFilter {
         _QueueFilter.completed => 'Виконано',
       };
 
-  /// Фільтр іде на сервер: «Усі» - лише активні завдання, «Виконано» - завершені.
+  /// Фільтр іде на сервер. «Усі» - активні й виконані (скасовані не показуємо);
+  /// сервер ставить виконані після активних, найсвіжіші першими.
   List<TaskStatus>? get statuses => switch (this) {
-        _QueueFilter.all => null,
+        _QueueFilter.all => const [
+            TaskStatus.queued,
+            TaskStatus.assigned,
+            TaskStatus.inProgress,
+            TaskStatus.completed,
+          ],
         _QueueFilter.created => const [TaskStatus.queued, TaskStatus.assigned],
         _QueueFilter.inProgress => const [TaskStatus.inProgress],
         _QueueFilter.completed => const [TaskStatus.completed],

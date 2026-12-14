@@ -98,6 +98,7 @@ export const LPN_STATUS_LABELS: Record<LpnStatus, string> = {
   received: 'прийнято',
   stored: 'на полиці',
   canceled: 'скасовано',
+  shipped: 'відвантажено',
 };
 
 /** Скасувати проведену, але ще не розміщену накладну: звільняє резерв полиць і скасовує завдання. */

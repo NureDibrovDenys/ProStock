@@ -118,6 +118,7 @@ class LpnStatus(str, Enum):
     RECEIVED = "received"  # комірник відсканував контейнер
     STORED = "stored"  # стоїть на полиці, залишок зараховано
     CANCELED = "canceled"  # накладну скасовано, резерв звільнено
+    SHIPPED = "shipped"  # усе відібрано, контейнер порожній і більше не на полиці
 
 
 class AuditEventType(str, Enum):
