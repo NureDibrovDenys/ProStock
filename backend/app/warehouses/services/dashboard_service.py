@@ -134,8 +134,8 @@ async def get_dashboard_fill(
     session: AsyncSession,
     warehouse_id: int,
     racks: list[Rack],
-) -> tuple[float, list[DashboardRackFillResponse]]:
-    """Отримує загальну заповненість складу та показники стелажів."""
+) -> tuple[float, list[DashboardRackFillResponse], dict[str, Decimal | float]]:
+    """Отримує загальну заповненість складу, показники стелажів і місткість."""
 
     rack_fills = await get_rack_fills(session, warehouse_id)
 
@@ -159,10 +159,19 @@ async def get_dashboard_fill(
                 rack_id=rack.id,
                 rack_code=rack.code,
                 fill_percent=fill.volume_fill_percent if fill is not None else 0.0,
+                volume_fill_percent=fill.volume_fill_percent if fill is not None else 0.0,
+                weight_fill_percent=fill.weight_fill_percent if fill is not None else 0.0,
+                used_volume_m3=float(fill.used_volume_m3) if fill is not None else 0.0,
+                total_volume_m3=float(fill.total_volume_m3) if fill is not None else 0.0,
+                used_weight_kg=float(fill.used_weight_kg) if fill is not None else 0.0,
+                total_max_weight_kg=float(fill.total_max_weight_kg) if fill is not None else 0.0,
+                shelves_count=fill.shelves_count if fill is not None else 0,
+                shelves_used=fill.shelves_used if fill is not None else 0,
+                overloaded=fill.is_overloaded if fill is not None else False,
             )
         )
 
-    return fill_percent, rack_fill
+    return fill_percent, rack_fill, capacity
 
 
 
@@ -204,32 +213,41 @@ async def get_dashboard_area(
     return float(total_area), float(free_area)
 
 
-async def get_active_tasks_count(
+async def get_active_tasks_stats(
     session: AsyncSession,
     warehouse_id: int,
-) -> int:
-    """Повертає кількість активних завдань конкретного складу."""
+) -> tuple[int, int, int]:
+    """Повертає (усього активних, у черзі, у роботі) для складу."""
 
     # Не враховуємо завершені та скасовані завдання
     result = await session.execute(
-        select(func.count(WarehouseTask.id))
+        select(
+            WarehouseTask.task_status,
+            func.count(WarehouseTask.id),
+        )
         .where(
             WarehouseTask.warehouse_id == warehouse_id,
             WarehouseTask.task_status.notin_(
                 (TaskStatus.COMPLETED, TaskStatus.CANCELED)
             ),
         )
+        .group_by(WarehouseTask.task_status)
     )
 
-    return result.scalar_one()
+    counts: dict[TaskStatus, int] = {
+        task_status: count for task_status, count in result.all()
+    }
+    queued = counts.get(TaskStatus.NEW, 0) + counts.get(TaskStatus.ASSIGNED, 0)
+    in_progress = counts.get(TaskStatus.IN_PROGRESS, 0)
+    return queued + in_progress, queued, in_progress
 
 
 
 async def get_operations_today(
     session: AsyncSession,
     warehouse_id: int,
-) -> int:
-    """Повертає кількість складських операцій за поточний день."""
+) -> tuple[int, int, int, int]:
+    """Повертає (усього, прийнято, відібрано, проведено накладних) за сьогодні."""
 
     # Визначаємо межі поточного дня за київським часом
     now = datetime.now(ZoneInfo("Europe/Kyiv"))
@@ -245,7 +263,11 @@ async def get_operations_today(
 
     # Підраховуємо виконані складські операції
     result = await session.execute(
-        select(func.count(AuditLog.id))
+        select(
+            AuditLog.action,
+            AuditLog.entity_type,
+            AuditLog.details,
+        )
         .where(
             AuditLog.details["warehouse_id"].as_integer() == warehouse_id,
             AuditLog.created_at >= start_of_day,
@@ -260,46 +282,26 @@ async def get_operations_today(
         )
     )
 
-    return result.scalar_one()
+    received = 0
+    picked = 0
+    orders = 0
+    total = 0
+    for action, entity_type, details in result.all():
+        total += 1
+        details = details or {}
+        if action == AuditEventType.TASK_STEP_COMPLETED:
+            task_type = details.get("task_type")
+            if task_type == TaskType.PUTAWAY.value:
+                received += 1
+            elif task_type == TaskType.PICKING.value:
+                picked += 1
+        elif (
+            action == AuditEventType.ORDER_POSTED
+            and entity_type == AuditEntityType.OUTBOUND_ORDER
+        ):
+            orders += 1
 
-
-
-async def get_operations_today(
-    session: AsyncSession,
-    warehouse_id: int,
-) -> int:
-    """Повертає кількість складських операцій за поточний день."""
-
-    # Визначаємо межі поточного дня за київським часом
-    now = datetime.now(ZoneInfo("Europe/Kyiv"))
-
-    start_of_day = now.replace(
-        hour=0,
-        minute=0,
-        second=0,
-        microsecond=0,
-    )
-
-    end_of_day = start_of_day + timedelta(days=1)
-
-    # Підраховуємо виконані складські операції
-    result = await session.execute(
-        select(func.count(AuditLog.id))
-        .where(
-            AuditLog.details["warehouse_id"].as_integer() == warehouse_id,
-            AuditLog.created_at >= start_of_day,
-            AuditLog.created_at < end_of_day,
-            or_(
-                AuditLog.action == AuditEventType.TASK_STEP_COMPLETED,
-                and_(
-                    AuditLog.action == AuditEventType.ORDER_POSTED,
-                    AuditLog.entity_type == AuditEntityType.OUTBOUND_ORDER,
-                ),
-            ),
-        )
-    )
-
-    return result.scalar_one()
+    return total, received, picked, orders
 
 
 async def get_recent_operations(
@@ -315,7 +317,10 @@ async def get_recent_operations(
             AuditLog.created_at,
             AuditLog.action,
             AuditLog.details,
+            User.first_name,
+            User.last_name,
         )
+        .join(User, User.id == AuditLog.user_id, isouter=True)
         .where(
             AuditLog.details["warehouse_id"].as_integer() == warehouse_id,
             or_(
@@ -336,18 +341,23 @@ async def get_recent_operations(
     recent_operations: list[DashboardOperationResponse] = []
 
     # Формуємо зрозумілий опис кожної операції
-    for log_id, created_at, action, details in result.all():
+    for log_id, created_at, action, details, first_name, last_name in result.all():
         details = details or {}
+        sku_code: str | None = None
+        invoice_number: str | None = None
 
         if action == AuditEventType.TASK_STEP_COMPLETED:
             task_type = details.get("task_type")
 
             if task_type == TaskType.PUTAWAY.value:
                 description = "Розміщено товар"
+                operation_type = TaskType.PUTAWAY.value
             elif task_type == TaskType.PICKING.value:
                 description = "Відібрано товар"
+                operation_type = TaskType.PICKING.value
             else:
                 description = "Завершено крок складського завдання"
+                operation_type = "task_step"
 
             sku_code = details.get("sku_code")
 
@@ -356,16 +366,25 @@ async def get_recent_operations(
 
         else:
             description = "Проведено видаткову накладну"
+            operation_type = "outbound_order"
             invoice_number = details.get("invoice_number")
 
             if invoice_number:
                 description += f" №{invoice_number}"
+
+        user_name = " ".join(
+            part for part in (first_name, last_name) if part
+        ).strip() or None
 
         recent_operations.append(
             DashboardOperationResponse(
                 log_id=log_id,
                 timestamp=created_at,
                 action=description,
+                operation_type=operation_type,
+                sku_code=sku_code,
+                invoice_number=invoice_number,
+                user_name=user_name,
             )
         )
 
@@ -385,7 +404,7 @@ async def get_dashboard(
     )
 
     # Розраховуємо заповненість складу та окремих стелажів
-    fill_percent, rack_fill = await get_dashboard_fill(
+    fill_percent, rack_fill, capacity = await get_dashboard_fill(
         session,
         warehouse.id,
         racks,
@@ -398,16 +417,18 @@ async def get_dashboard(
         racks,
     )
 
-    # Підраховуємо активні складські завдання
-    active_tasks = await get_active_tasks_count(
+    # Підраховуємо активні складські завдання та їх розбивку за статусом
+    active_tasks, tasks_queued, tasks_in_progress = await get_active_tasks_stats(
         session,
         warehouse.id,
     )
     
-    # Підраховуємо складські операції за поточний день
-    operations_today = await get_operations_today(
-        session,
-        warehouse.id,
+    # Підраховуємо складські операції за поточний день та їх розбивку
+    operations_today, operations_received, operations_picked, operations_orders = (
+        await get_operations_today(
+            session,
+            warehouse.id,
+        )
     )
     
     # Отримуємо останні складські операції
@@ -424,8 +445,15 @@ async def get_dashboard(
         racks_count=len(racks),
         zones_count=zones_count,
         fill_percent=fill_percent,
+        used_volume_m3=float(capacity["used_volume_m3"]),
+        total_volume_m3=float(capacity["total_volume_m3"]),
         operations_today=operations_today,
+        operations_received=operations_received,
+        operations_picked=operations_picked,
+        operations_orders=operations_orders,
         active_tasks=active_tasks,
+        tasks_queued=tasks_queued,
+        tasks_in_progress=tasks_in_progress,
         fill_change_week=fill_change_week,
         employees_total=employees_total,
         on_shift=on_shift,

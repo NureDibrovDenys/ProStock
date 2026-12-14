@@ -3,6 +3,7 @@ import { RequireAuth } from './auth/RequireAuth';
 import { RequireAdmin, RequirePermission, RequireRole } from './auth/RequirePermission';
 import { AppLayout } from './components/AppLayout';
 import { CounterpartyFormPage } from './pages/CounterpartyFormPage';
+import { AbcReportPage } from './pages/AbcReportPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { LogsAccessDenied, LogsPage } from './pages/LogsPage';
 import { DirectoriesPage } from './pages/DirectoriesPage';
@@ -132,6 +133,14 @@ export function App() {
             }
           />
           <Route path="/dashboard" element={<DashboardPage />} />
+          <Route
+            path="/reports/abc"
+            element={
+              <RequireRole roles={STOCK_ROLES} fallback={<StockAccessDenied />}>
+                <AbcReportPage />
+              </RequireRole>
+            }
+          />
           <Route
             path="/logs"
             element={

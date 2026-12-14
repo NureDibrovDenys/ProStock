@@ -1,0 +1,125 @@
+.legend {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  font-size: 12px;
+  color: var(--color-muted);
+  flex-wrap: wrap;
+}
+
+.legendItem {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.legendBar {
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  background: #5f6f46;
+}
+
+.legendLine {
+  width: 14px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--color-rack);
+}
+
+.legendDash {
+  width: 14px;
+  height: 0;
+  border-top: 1px dashed #9ca3af;
+}
+
+.wrapper {
+  position: relative;
+  margin-top: 14px;
+  overflow-x: auto;
+}
+
+.svg {
+  display: block;
+  width: 100%;
+  min-width: 640px;
+  height: auto;
+}
+
+.gridLine {
+  stroke: var(--color-border);
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+}
+
+.axisLine {
+  stroke: var(--color-border);
+  stroke-width: 1;
+}
+
+.paretoLine {
+  stroke: #9ca3af;
+  stroke-width: 1;
+  stroke-dasharray: 5 4;
+}
+
+.axisLabel {
+  font-size: 11px;
+  fill: var(--color-muted);
+}
+
+.xLabel {
+  font-size: 11px;
+  fill: var(--color-muted);
+}
+
+.barGroup {
+  cursor: pointer;
+}
+
+.curve {
+  fill: none;
+  stroke: var(--color-rack);
+  stroke-width: 2;
+}
+
+.dot {
+  fill: var(--color-surface);
+  stroke: var(--color-rack);
+  stroke-width: 2;
+  pointer-events: all;
+  cursor: pointer;
+}
+
+.tooltip {
+  position: absolute;
+  top: 8px;
+  transform: translateX(-50%);
+  z-index: 10;
+  min-width: 200px;
+  max-width: 260px;
+  padding: 10px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.1);
+  pointer-events: none;
+  font-size: 12px;
+}
+
+.tooltipTitle {
+  font-weight: 600;
+  color: var(--color-text);
+  margin-bottom: 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tooltipRow {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  color: var(--color-muted);
+  font-variant-numeric: tabular-nums;
+}

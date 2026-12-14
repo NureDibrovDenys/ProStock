@@ -9,8 +9,9 @@ from httpx import AsyncClient
 from sqlalchemy import select
 
 from app.core.db import async_session_maker
-from app.core.enums import OrderStatus
+from app.core.enums import OrderStatus, StockMovementType
 from app.orders.models import OutboundOrder, OutboundOrderItem
+from app.stock.models import StockMovement
 from app.warehouses.models import Shelf
 from tests.utils import (
     ADMIN,
@@ -523,6 +524,18 @@ async def test_steps_follow_abc_priority(client: AsyncClient):
                 product_id=fast_product,
                 quantity=Decimal("100"),
                 package_type="box",
+            )
+        )
+        # Оборот для ABC береться з журналу руху: фактичне відвантаження.
+        session.add(
+            StockMovement(
+                product_id=fast_product,
+                warehouse_id=warehouse["warehouse_id"],
+                source_shelf_id=warehouse["racks"][0]["shelf_ids"][0],
+                quantity=Decimal("-100"),
+                movement_type=StockMovementType.OUTBOUND_ORDER,
+                order_id=outbound.id,
+                created_by_user_id=me["user_id"],
             )
         )
         await session.commit()

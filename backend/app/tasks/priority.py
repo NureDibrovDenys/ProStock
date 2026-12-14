@@ -2,7 +2,7 @@
 
 Два рівні, які використовує створення завдання:
 
-1. **ABC-класифікація товарів** за історією відвантажень за останні
+1. **ABC-класифікація товарів** за фактичними відвантаженнями (журнал руху) за останні
    ``DEFAULT_ANALYSIS_PERIOD_DAYS`` днів: клас A — товари, що дають перші
    80 % обороту, B — наступні 15 %, C — решта (і товари без історії).
 2. **Порядок кроків**: спочатку клас A, потім B, потім C; всередині класу —
@@ -19,8 +19,8 @@ from decimal import Decimal
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.enums import OrderStatus, PointType
-from app.orders.models import OutboundOrder, OutboundOrderItem
+from app.core.enums import OrderStatus, PointType, StockMovementType
+from app.stock.models import StockMovement
 from app.warehouses.models import Rack, Shelf, WarehouseEntryPoint
 
 #: Скільки днів історії відвантажень враховуємо для ABC.
@@ -30,7 +30,8 @@ DEFAULT_ANALYSIS_PERIOD_DAYS: int = 30
 ABC_A_CUMULATIVE_SHARE: Decimal = Decimal("0.80")
 ABC_B_CUMULATIVE_SHARE: Decimal = Decimal("0.95")
 
-#: Замовлення в цих статусах вже реально рухали товар зі складу.
+#: Застаріло: оборот тепер рахується за рухами товару, а не за статусами
+#: накладних. Лишається для сумісності імпортів.
 SHIPPED_ORDER_STATUSES: tuple[OrderStatus, ...] = (
     OrderStatus.IN_PROGRESS,
     OrderStatus.READY,
@@ -111,6 +112,50 @@ def classify_by_volume(
     return result
 
 
+async def shipped_by_product(
+    session: AsyncSession,
+    warehouse_id: int,
+    *,
+    since: datetime,
+    until: datetime | None = None,
+    product_ids: list[int] | None = None,
+) -> dict[int, Decimal]:
+    """Фактично відвантажена кількість кожного товару складу за період.
+
+    Рахується за журналом руху (рухи типу «відвантаження»), а не за рядками
+    вихідних накладних: при відборі з нестачею поїхало менше, ніж замовили,
+    і саме це має потрапити в оборот. Межі періоду - за часом руху
+    ``[since, until)``. Нестача списується окремим рухом «корекція» і в
+    оборот не входить.
+    """
+
+    conditions = [
+        StockMovement.warehouse_id == warehouse_id,
+        StockMovement.movement_type == StockMovementType.OUTBOUND_ORDER,
+        StockMovement.created_at >= since,
+    ]
+    if until is not None:
+        conditions.append(StockMovement.created_at < until)
+    if product_ids is not None:
+        conditions.append(StockMovement.product_id.in_(product_ids))
+
+    stmt = (
+        select(
+            StockMovement.product_id,
+            # Відвантаження пишеться від'ємною кількістю.
+            func.coalesce(func.sum(-StockMovement.quantity), 0),
+        )
+        .where(*conditions)
+        .group_by(StockMovement.product_id)
+    )
+    rows = (await session.execute(stmt)).all()
+    return {
+        int(product_id): Decimal(str(quantity))
+        for product_id, quantity in rows
+        if Decimal(str(quantity)) > 0
+    }
+
+
 async def shipped_quantities(
     session: AsyncSession,
     warehouse_id: int,
@@ -119,36 +164,18 @@ async def shipped_quantities(
     period_days: int = DEFAULT_ANALYSIS_PERIOD_DAYS,
     now: datetime | None = None,
 ) -> dict[int, Decimal]:
-    """Сумарно відвантажена кількість кожного товару за період."""
+    """Фактично відвантажена кількість зазначених товарів за останні дні."""
 
     if not product_ids:
         return {}
 
     moment: datetime = now or datetime.now(tz=timezone.utc)
-    since: datetime = moment - timedelta(days=period_days)
-
-    stmt = (
-        select(
-            OutboundOrderItem.product_id,
-            func.coalesce(func.sum(OutboundOrderItem.quantity), 0),
-        )
-        .join(
-            OutboundOrder,
-            OutboundOrderItem.outbound_order_id == OutboundOrder.id,
-        )
-        .where(
-            OutboundOrder.warehouse_id == warehouse_id,
-            OutboundOrder.order_status.in_(SHIPPED_ORDER_STATUSES),
-            OutboundOrder.created_at >= since,
-            OutboundOrderItem.product_id.in_(product_ids),
-        )
-        .group_by(OutboundOrderItem.product_id)
+    return await shipped_by_product(
+        session,
+        warehouse_id,
+        since=moment - timedelta(days=period_days),
+        product_ids=product_ids,
     )
-    rows = (await session.execute(stmt)).all()
-    return {
-        int(product_id): Decimal(str(quantity))
-        for product_id, quantity in rows
-    }
 
 
 async def classify_products(

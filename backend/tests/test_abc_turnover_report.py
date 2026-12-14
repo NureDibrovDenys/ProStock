@@ -225,3 +225,126 @@ async def test_report_is_scoped_to_own_warehouse(
         params={"warehouse_id": fixture["warehouse_id"]},
     )
     assert foreign.status_code == 403, foreign.text
+
+
+async def test_report_supports_pagination_and_total_count(
+    client: AsyncClient,
+) -> None:
+    token = await login(client, ADMIN)
+    fixture = await _fixture(client, token)
+    await _stock_in(client, token, fixture, quantity="100")
+
+    first, second, third = fixture["product_ids"]
+    await _ship(client, token, fixture, [(first, "60"), (second, "30"), (third, "10")])
+
+    page = await client.get(
+        REPORT,
+        headers=auth(token),
+        params={"warehouse_id": fixture["warehouse_id"], "offset": 1, "limit": 1},
+    )
+    assert page.status_code == 200, page.text
+    assert page.headers["X-Total-Count"] == "3"
+    data = page.json()
+    assert data["total_items"] == 3
+    assert data["products_count"] == 3
+    assert [item["product_id"] for item in data["items"]] == [second]
+
+
+async def test_report_supports_date_range_and_validation(
+    client: AsyncClient,
+) -> None:
+    from datetime import date, timedelta
+
+    token = await login(client, ADMIN)
+    fixture = await _fixture(client, token)
+    await _stock_in(client, token, fixture, quantity="100")
+    first, _second, _third = fixture["product_ids"]
+    await _ship(client, token, fixture, [(first, "50")])
+
+    today = date.today()
+    past_start = today - timedelta(days=30)
+    past_end = today - timedelta(days=10)
+
+    in_range = await client.get(
+        REPORT,
+        headers=auth(token),
+        params={
+            "warehouse_id": fixture["warehouse_id"],
+            "date_from": today.isoformat(),
+            "date_to": today.isoformat(),
+        },
+    )
+    assert in_range.status_code == 200, in_range.text
+    assert in_range.json()["period_days"] == 1
+    assert in_range.json()["products_count"] == 1
+
+    out_of_range = await client.get(
+        REPORT,
+        headers=auth(token),
+        params={
+            "warehouse_id": fixture["warehouse_id"],
+            "date_from": past_start.isoformat(),
+            "date_to": past_end.isoformat(),
+        },
+    )
+    assert out_of_range.status_code == 200, out_of_range.text
+    assert out_of_range.json()["products_count"] == 0
+
+    partial = await client.get(
+        REPORT,
+        headers=auth(token),
+        params={
+            "warehouse_id": fixture["warehouse_id"],
+            "date_from": today.isoformat(),
+        },
+    )
+    assert partial.status_code == 422
+
+    inverted = await client.get(
+        REPORT,
+        headers=auth(token),
+        params={
+            "warehouse_id": fixture["warehouse_id"],
+            "date_from": today.isoformat(),
+            "date_to": past_end.isoformat(),
+        },
+    )
+    assert inverted.status_code == 422
+
+
+async def test_export_turnover_abc_csv(client: AsyncClient) -> None:
+    token = await login(client, ADMIN)
+    fixture = await _fixture(client, token)
+    await _stock_in(client, token, fixture, quantity="100")
+
+    first, second, _third = fixture["product_ids"]
+    await _ship(client, token, fixture, [(first, "80"), (second, "20")])
+
+    response = await client.get(
+        f"{REPORT}/export",
+        headers=auth(token),
+        params={"warehouse_id": fixture["warehouse_id"], "period_days": 30},
+    )
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"].startswith("text/csv")
+    assert "attachment;" in response.headers["content-disposition"]
+    assert response.headers["X-Total-Count"] == "2"
+
+    content = response.content.decode("utf-8-sig")
+    lines = [line for line in content.splitlines() if line]
+    assert lines[0] == (
+        "SKU;Товар;Од.;Клас;Відвантажено;Частка, %;Накопичувальна частка, %;"
+        "Залишок;Днів запасу"
+    )
+    assert len(lines) == 3
+    # Залишок і дні запасу експортуються разом із позицією
+    assert lines[1].split(";")[-2:] == ["20", "8"]
+    assert lines[2].split(";")[-2:] == ["80", "120"]
+
+    only_a = await client.get(
+        f"{REPORT}/export",
+        headers=auth(token),
+        params={"warehouse_id": fixture["warehouse_id"], "abc_class": "A"},
+    )
+    assert only_a.status_code == 200, only_a.text
+    assert only_a.headers["X-Total-Count"] == "1"

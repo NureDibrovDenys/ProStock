@@ -41,6 +41,19 @@ class AbcTurnoverItem(BaseModel):
         le=1,
         description="Накопичувальна частка разом із цим товаром",
     )
+    stock_quantity: Decimal = Field(
+        ge=0,
+        default=Decimal("0"),
+        description="Поточний залишок товару на складі",
+    )
+    days_of_supply: int | None = Field(
+        default=None,
+        ge=0,
+        description=(
+            "На скільки днів вистачить залишку за середньодобовим відвантаженням; "
+            "None, якщо відвантажень за період не було"
+        ),
+    )
 
 
 class AbcTurnoverReport(BaseModel):
@@ -49,8 +62,13 @@ class AbcTurnoverReport(BaseModel):
     warehouse_id: int
     period_days: int
     period_start: datetime
+    period_end: datetime
     generated_at: datetime
     total_shipped_quantity: Decimal = Field(ge=0)
     products_count: int = Field(ge=0)
+    total_items: int = Field(
+        ge=0,
+        description="Кількість позицій після фільтра за класом (до пагінації)",
+    )
     classes: list[AbcClassSummary]
     items: list[AbcTurnoverItem]
