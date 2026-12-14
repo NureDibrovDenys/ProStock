@@ -248,3 +248,28 @@ a.code {
   justify-content: space-between;
   gap: 8px;
 }
+
+/* Кнопка QR біля коду LPN: відкриває етикетку коробки для скану з монітора чи передруку. */
+.qrButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-left: 6px;
+  padding: 2px;
+  vertical-align: middle;
+  color: var(--color-primary);
+  background: none;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.qrButton:hover {
+  border-color: var(--color-border);
+  background: var(--color-canvas);
+}
+
+.qrButton:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 1px;
+}
