@@ -15,8 +15,10 @@ COLUMNS = [
     "Відвантажено",
     "Частка, %",
     "Накопичувальна частка, %",
+    "Залишок",
+    "Днів запасу",
 ]
-NUMERIC_COLUMNS = {5, 6, 7}
+NUMERIC_COLUMNS = {5, 6, 7, 8, 9}
 
 _FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
 
@@ -45,6 +47,8 @@ def _row(item: AbcTurnoverItem) -> list[str]:
         _decimal_str(item.shipped_quantity),
         _percent_str(item.share),
         _percent_str(item.cumulative_share),
+        _decimal_str(item.stock_quantity),
+        "" if item.days_of_supply is None else str(item.days_of_supply),
     ]
     return [
         value if column in NUMERIC_COLUMNS else _safe_text(value)

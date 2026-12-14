@@ -364,7 +364,10 @@ async def get_warehouse_tasks_queue(
         search_conditions = [
             InboundOrder.invoice_number.ilike(
                 f"%{escaped_search}%", escape="\\"
-            )
+            ),
+            OutboundOrder.invoice_number.ilike(
+                f"%{escaped_search}%", escape="\\"
+            ),
         ]
         if search.strip().isdigit():
             search_conditions.append(WarehouseTask.id == int(search.strip()))
@@ -376,7 +379,8 @@ async def get_warehouse_tasks_queue(
     count_stmt = (
         select(func.count(WarehouseTask.id))
         .select_from(WarehouseTask)
-        .join(InboundOrder, WarehouseTask.inbound_order_id == InboundOrder.id)
+        .outerjoin(InboundOrder, WarehouseTask.inbound_order_id == InboundOrder.id)
+        .outerjoin(OutboundOrder, WarehouseTask.outbound_order_id == OutboundOrder.id)
         .where(where_clause)
     )
     total_count: int = (await session.scalar(count_stmt)) or 0
@@ -414,17 +418,15 @@ async def get_warehouse_tasks_queue(
                 step_stats_subquery.c.total_actual_quantity, Decimal("0.00")
             ).label("total_actual_quantity"),
         )
-        .join(InboundOrder, WarehouseTask.inbound_order_id == InboundOrder.id)
+        .outerjoin(InboundOrder, WarehouseTask.inbound_order_id == InboundOrder.id)
+        .outerjoin(OutboundOrder, WarehouseTask.outbound_order_id == OutboundOrder.id)
         .outerjoin(
             step_stats_subquery,
             WarehouseTask.id == step_stats_subquery.c.task_id,
         )
         .where(where_clause)
         .options(
-            joinedload(
-                WarehouseTask.inbound_order,
-                innerjoin=True
-            ),
+            joinedload(WarehouseTask.inbound_order),
             selectinload(WarehouseTask.assignees),
         )
         .order_by(
@@ -1592,8 +1594,13 @@ async def complete_pick_step(
     task: WarehouseTask,
     step_id: int,
     user_id: int,
+    actual_quantity: Decimal | None = None,
 ) -> WarehouseTask:
-    """Списує залишок за кроком відбору і завершує накладну на останньому."""
+    """Списує залишок за кроком відбору і завершує накладну на останньому.
+
+    ``actual_quantity`` дозволяє відібрати менше за заплановане (частковий
+    відбір); якщо не вказано - списується вся запланована кількість.
+    """
 
     step: WarehouseTaskStep | None = next(
         (item for item in task.steps if item.id == step_id), None
@@ -1607,7 +1614,16 @@ async def complete_pick_step(
     if step.lpn_container_id is not None and step.lpn_accepted_at is None:
         raise StepStateError("Спершу відскануйте LPN цього кроку")
 
-    quantity: Decimal = Decimal(str(step.planned_quantity))
+    planned: Decimal = Decimal(str(step.planned_quantity))
+    quantity: Decimal = (
+        Decimal(str(actual_quantity)) if actual_quantity is not None else planned
+    )
+    if quantity <= 0:
+        raise StepStateError("Кількість відбору має бути більшою за нуль")
+    if quantity > planned:
+        raise StepStateError(
+            f"Не можна відібрати більше, ніж заплановано ({planned})"
+        )
     await stock_service.pick_from_shelf(
         session,
         task.warehouse_id,

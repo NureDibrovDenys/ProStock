@@ -108,6 +108,10 @@ async def get_turnover_abc_report(
     limit: int | None = Query(
         default=None, ge=1, le=1000, description="Обмежити кількість позицій"
     ),
+    include_unshipped: bool = Query(
+        default=False,
+        description="Додати до класу C товари із залишком, але без відвантажень за період",
+    ),
     current_user: dict = Depends(require_authenticated),
     session: AsyncSession = Depends(get_async_session),
 ) -> AbcTurnoverReport:
@@ -122,6 +126,7 @@ async def get_turnover_abc_report(
         abc_class=abc_class,
         offset=offset,
         limit=limit,
+        include_unshipped=include_unshipped,
         now=datetime.now(tz=timezone.utc),
     )
     response.headers["X-Total-Count"] = str(report.total_items)
@@ -153,6 +158,10 @@ async def export_turnover_abc_csv(
     abc_class: Literal["A", "B", "C"] | None = Query(
         default=None, description="Фільтр за класом товару"
     ),
+    include_unshipped: bool = Query(
+        default=False,
+        description="Додати до класу C товари із залишком, але без відвантажень за період",
+    ),
     current_user: dict = Depends(require_authenticated),
     session: AsyncSession = Depends(get_async_session),
 ) -> Response:
@@ -165,6 +174,7 @@ async def export_turnover_abc_csv(
         date_from=date_from,
         date_to=date_to,
         abc_class=abc_class,
+        include_unshipped=include_unshipped,
         now=datetime.now(tz=timezone.utc),
     )
     if date_from is not None and date_to is not None:

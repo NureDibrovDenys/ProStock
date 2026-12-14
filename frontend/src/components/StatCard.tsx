@@ -5,13 +5,15 @@ type StatCardProps = {
   label: string;
   value: string;
   caption?: string;
+  children?: ReactNode;
 };
 
-export function StatCard({ label, value, caption }: StatCardProps) {
+export function StatCard({ label, value, caption, children }: StatCardProps) {
   return (
     <div className={styles.card}>
       <p className={styles.label}>{label}</p>
       <p className={styles.value}>{value}</p>
+      {children}
       {caption && <p className={styles.caption}>{caption}</p>}
     </div>
   );

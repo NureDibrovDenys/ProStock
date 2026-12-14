@@ -15,16 +15,44 @@ export function PageHeader({ title, subtitle, actions }: { title: string; subtit
   );
 }
 
-export function Card({ title, className, children }: { title?: string; className?: string; children: ReactNode }) {
+export function Card({
+  title,
+  subtitle,
+  headerRight,
+  className,
+  children,
+}: {
+  title?: string;
+  subtitle?: string;
+  headerRight?: ReactNode;
+  className?: string;
+  children: ReactNode;
+}) {
   return (
     <section className={cx(styles.card, className)}>
-      {title && <h2 className={styles.cardTitle}>{title}</h2>}
+      {(title || subtitle || headerRight) && (
+        <div className={styles.cardHeader}>
+          <div className={styles.cardHeading}>
+            {title && <h2 className={styles.cardTitle}>{title}</h2>}
+            {subtitle && <p className={styles.cardSubtitle}>{subtitle}</p>}
+          </div>
+          {headerRight && <div className={styles.cardHeaderRight}>{headerRight}</div>}
+        </div>
+      )}
       {children}
     </section>
   );
 }
 
-export function Avatar({ firstName, lastName, size = 'md' }: { firstName: string; lastName: string; size?: 'sm' | 'md' }) {
+export function Avatar({
+  firstName,
+  lastName,
+  size = 'md',
+}: {
+  firstName: string;
+  lastName: string;
+  size?: 'sm' | 'md';
+}) {
   const initials = `${firstName.charAt(0)}${lastName.charAt(0)}`.toUpperCase();
   return (
     <span className={cx(styles.avatar, styles[`avatar-${size}`])} aria-hidden>
@@ -55,21 +83,24 @@ export function UserStatusBadge({ status }: { status: keyof typeof USER_STATUS_L
   );
 }
 
-/** Поріг, з якого заповненість вважається критичною й підсвічується червоним. */
+/** Поріг високої (70%) та критичної (90%) заповненості. */
+export const HIGH_FILL = 70;
 export const CRITICAL_FILL = 90;
 
-export function ProgressBar({ percent }: { percent: number }) {
+export function ProgressBar({ percent, fullWidth }: { percent: number; fullWidth?: boolean }) {
   const clamped = Math.min(100, Math.max(0, percent));
+  const high = clamped >= HIGH_FILL && clamped < CRITICAL_FILL;
+  const critical = clamped >= CRITICAL_FILL;
   return (
     <div
-      className={styles.progress}
+      className={cx(styles.progress, fullWidth && styles.progressFull)}
       role="progressbar"
       aria-valuenow={clamped}
       aria-valuemin={0}
       aria-valuemax={100}
     >
       <div
-        className={cx(styles.progressFill, clamped >= CRITICAL_FILL && styles.progressCritical)}
+        className={cx(styles.progressFill, high && styles.progressHigh, critical && styles.progressCritical)}
         style={{ width: `${clamped}%` }}
       />
     </div>

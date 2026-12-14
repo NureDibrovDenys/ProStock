@@ -20,6 +20,7 @@ from app.reports.schemas import (
     AbcTurnoverItem,
     AbcTurnoverReport,
 )
+from app.stock.models import StockItem
 from app.tasks.priority import (
     DEFAULT_ANALYSIS_PERIOD_DAYS,
     SHIPPED_ORDER_STATUSES,
@@ -106,6 +107,29 @@ async def turnover_by_product(
     }
 
 
+async def stock_by_product(
+    session: AsyncSession,
+    warehouse_id: int,
+) -> dict[int, Decimal]:
+    """Поточний залишок кожного товару на складі (сума по всіх полицях)."""
+
+    rows = (
+        await session.execute(
+            select(
+                StockItem.product_id,
+                func.coalesce(func.sum(StockItem.quantity), 0),
+            )
+            .where(StockItem.warehouse_id == warehouse_id)
+            .group_by(StockItem.product_id)
+        )
+    ).all()
+    return {
+        int(product_id): Decimal(str(quantity))
+        for product_id, quantity in rows
+        if Decimal(str(quantity)) > 0
+    }
+
+
 async def build_turnover_report(
     session: AsyncSession,
     warehouse_id: int,
@@ -116,9 +140,15 @@ async def build_turnover_report(
     abc_class: str | None = None,
     offset: int = 0,
     limit: int | None = None,
+    include_unshipped: bool = False,
     now: datetime | None = None,
 ) -> AbcTurnoverReport:
-    """Будує звіт оборотності з ABC-класами та накопичувальними частками."""
+    """Будує звіт оборотності з ABC-класами та накопичувальними частками.
+
+    Якщо ``include_unshipped`` увімкнено, у клас C додаються товари, що мають
+    залишок на складі, але не відвантажувалися за період («вкл. без
+    відвантаження»).
+    """
 
     moment: datetime = now or datetime.now(tz=timezone.utc)
     period_start, period_end, _upper_exclusive, effective_days = resolve_period_bounds(
@@ -137,17 +167,32 @@ async def build_turnover_report(
     )
     total: Decimal = sum(shipped.values(), Decimal("0"))
     classified = classify_by_volume(shipped)
+    stock: dict[int, Decimal] = await stock_by_product(session, warehouse_id)
+
+    product_ids: set[int] = set(shipped)
+    if include_unshipped:
+        product_ids.update(
+            product_id
+            for product_id, quantity in stock.items()
+            if quantity > 0 and product_id not in shipped
+        )
 
     products: dict[int, Product] = {}
-    if shipped:
+    if product_ids:
         rows = await session.scalars(
-            select(Product).where(Product.id.in_(shipped.keys()))
+            select(Product).where(Product.id.in_(product_ids))
         )
         products = {product.id: product for product in rows}
 
     ordered: list[tuple[int, Decimal]] = sorted(
         shipped.items(), key=lambda pair: (-pair[1], pair[0])
     )
+    if include_unshipped:
+        ordered.extend(
+            (product_id, Decimal("0"))
+            for product_id in sorted(products)
+            if product_id not in shipped
+        )
 
     items: list[AbcTurnoverItem] = []
     cumulative: Decimal = Decimal("0")
@@ -156,16 +201,30 @@ async def build_turnover_report(
         if product is None:
             continue
         cumulative += quantity
+        stock_quantity: Decimal = stock.get(product_id, Decimal("0"))
+        days_of_supply: int | None = None
+        if quantity > 0:
+            days_of_supply = int(
+                ((stock_quantity * effective_days) / quantity).to_integral_value(
+                    rounding=ROUND_HALF_UP
+                )
+            )
         items.append(
             AbcTurnoverItem(
                 product_id=product_id,
                 sku_code=product.sku_code,
                 product_name=product.name,
                 unit_of_measure=product.unit_of_measure.value,
-                abc_class=classified[product_id].abc_class,
+                abc_class=(
+                    classified[product_id].abc_class
+                    if product_id in classified
+                    else "C"
+                ),
                 shipped_quantity=quantity,
                 share=_share(quantity, total),
                 cumulative_share=_share(cumulative, total),
+                stock_quantity=stock_quantity,
+                days_of_supply=days_of_supply,
             )
         )
 

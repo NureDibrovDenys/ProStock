@@ -144,9 +144,32 @@ async def test_storekeeper_put_away_shows_in_today_operations(client: AsyncClien
 
     data = await _dashboard(client, token, warehouse["warehouse_id"])
     assert data["operations_today"] > before["operations_today"]
-    assert data["recent_operations"][0]["action"] == f"Розміщено товар (SKU: {sku})"
+    op = data["recent_operations"][0]
+    assert op["action"] == f"Розміщено товар (SKU: {sku})"
+    assert op["operation_type"] == "putaway"
+    assert op["sku_code"] == sku
+    assert op["invoice_number"] is None
     # Операції чужого складу сюди не потрапляють
     assert (await _dashboard(client, token, other["warehouse_id"]))["operations_today"] == 0
+
+
+async def test_rack_fill_includes_popover_details(client: AsyncClient):
+    token = await login(client, ADMIN)
+    warehouse = await _stocked_warehouse(client, token, [(10, 1)])
+
+    data = await _dashboard(client, token, warehouse["warehouse_id"])
+    assert len(data["rack_fill"]) == 1
+    rack = data["rack_fill"][0]
+    assert rack["fill_percent"] == 50.0
+    assert rack["volume_fill_percent"] == 50.0
+    assert rack["used_volume_m3"] == 1.0
+    assert rack["total_volume_m3"] == 2.0
+    assert rack["used_weight_kg"] == 10.0
+    assert rack["total_max_weight_kg"] == 1000.0
+    assert rack["weight_fill_percent"] == 1.0
+    assert rack["shelves_count"] == 1
+    assert rack["shelves_used"] == 1
+    assert rack["overloaded"] is False
 
 
 async def test_staff_counts_active_employees_and_who_worked_today(client: AsyncClient):

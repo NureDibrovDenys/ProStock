@@ -58,9 +58,13 @@ async def test_empty_warehouse_dashboard_has_zero_indicators(client: AsyncClient
     assert data["operations_today"] == 0
     assert data["active_tasks"] == 0
     assert data["recent_operations"] == []
-    assert data["rack_fill"] == [
-        {"rack_id": fixture["rack_id"], "rack_code": fixture["rack_code"], "fill_percent": 0.0}
-    ]
+    assert len(data["rack_fill"]) == 1
+    rack = data["rack_fill"][0]
+    assert rack["rack_id"] == fixture["rack_id"]
+    assert rack["rack_code"] == fixture["rack_code"]
+    assert rack["fill_percent"] == 0.0
+    assert rack["volume_fill_percent"] == 0.0
+    assert rack["shelves_used"] == 0
 
 
 async def test_free_area_excludes_racks_and_obstacles_and_zones_are_counted(
@@ -186,9 +190,17 @@ async def test_response_matches_frontend_contract(client: AsyncClient) -> None:
         "racks_count", "zones_count", "fill_percent", "fill_change_week", "on_shift",
         "employees_total", "free_area_m2", "total_area_m2", "updated_at", "rack_fill",
         "recent_operations", "operations_today", "active_tasks",
+        "used_volume_m3", "total_volume_m3",
+        "operations_received", "operations_picked", "operations_orders",
+        "tasks_queued", "tasks_in_progress",
     }
     assert expected <= data.keys()
-    assert set(data["rack_fill"][0]) == {"rack_id", "rack_code", "fill_percent"}
+    assert set(data["rack_fill"][0]) == {
+        "rack_id", "rack_code", "fill_percent", "volume_fill_percent",
+        "weight_fill_percent", "used_volume_m3", "total_volume_m3",
+        "used_weight_kg", "total_max_weight_kg", "shelves_count",
+        "shelves_used", "overloaded",
+    }
     datetime.fromisoformat(data["updated_at"])
 
 #доступ

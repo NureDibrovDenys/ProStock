@@ -238,19 +238,44 @@ export interface Operation {
   log_id: number;
   timestamp: string;
   action: string;
+  operation_type?: 'putaway' | 'picking' | 'outbound_order' | 'task_step' | string | null;
+  sku_code?: string | null;
+  invoice_number?: string | null;
+  user_name?: string | null;
+}
+
+export interface DashboardRackFill extends Pick<RackSummary, 'rack_id' | 'rack_code' | 'fill_percent'> {
+  volume_fill_percent: number;
+  weight_fill_percent: number;
+  used_volume_m3: number;
+  total_volume_m3: number;
+  used_weight_kg: number;
+  total_max_weight_kg: number;
+  shelves_count: number;
+  shelves_used: number;
+  overloaded: boolean;
 }
 
 export interface DashboardStats {
   racks_count: number;
   zones_count: number;
   fill_percent: number;
+  used_volume_m3: number;
+  total_volume_m3: number;
+  operations_today: number;
+  operations_received: number;
+  operations_picked: number;
+  operations_orders: number;
+  active_tasks: number;
+  tasks_queued: number;
+  tasks_in_progress: number;
   fill_change_week: number;
   on_shift: number;
   employees_total: number;
   free_area_m2: number;
   total_area_m2: number;
   updated_at: string;
-  rack_fill: Array<Pick<RackSummary, 'rack_id' | 'rack_code' | 'fill_percent'>>;
+  rack_fill: DashboardRackFill[];
   recent_operations: Operation[];
 }
 
@@ -272,15 +297,19 @@ export interface AbcTurnoverItem {
   shipped_quantity: string;
   share: string;
   cumulative_share: string;
+  stock_quantity: string;
+  days_of_supply: number | null;
 }
 
 export interface AbcTurnoverReport {
   warehouse_id: number;
   period_days: number;
   period_start: string;
+  period_end: string;
   generated_at: string;
   total_shipped_quantity: string;
   products_count: number;
+  total_items: number;
   classes: AbcClassSummary[];
   items: AbcTurnoverItem[];
 }
@@ -710,7 +739,6 @@ export interface TaskScanResult {
   step_status: TaskStepStatus;
   next_step_id: number | null;
 }
-
 
 /**
  * Де зараз LPN-контейнер: planned - місце зарезервоване, received - комірник

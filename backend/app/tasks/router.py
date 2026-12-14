@@ -730,6 +730,7 @@ async def complete_step(
                 task,
                 step_id,
                 _extract_user_id(current_user),
+                data.actual_quantity,
             )
         else:
             task = await task_service.complete_step(

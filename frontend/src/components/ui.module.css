@@ -40,10 +40,36 @@
   min-width: 0;
 }
 
+.cardHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.cardHeaderRight {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.cardHeading {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
 .cardTitle {
   font-size: 18px;
   font-weight: 600;
   color: var(--color-text);
+}
+
+.cardSubtitle {
+  font-size: 13px;
+  color: var(--color-muted);
 }
 
 /* Аватар з ініціалами */
@@ -101,10 +127,20 @@
   overflow: hidden;
 }
 
+.progressFull {
+  width: 100%;
+  height: 8px;
+}
+
 .progressFill {
   height: 100%;
   border-radius: 5px;
   background: var(--color-rack);
+  transition: width 0.25s ease;
+}
+
+.progressHigh {
+  background: var(--color-highlight);
 }
 
 .progressCritical {
