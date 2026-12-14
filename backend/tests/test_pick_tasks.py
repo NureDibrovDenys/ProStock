@@ -499,3 +499,24 @@ async def test_whole_lpn_picked_becomes_shipped(client: AsyncClient) -> None:
     )
     assert contents.status_code == 200, contents.text
     assert step["lpn_qr"] not in {lpn["qr"] for lpn in contents.json()["lpn_containers"]}
+
+
+async def test_abc_turnover_counts_actually_picked_quantity(client: AsyncClient) -> None:
+    """ABC-звіт рахує фактично відібране, а не замовлене у накладній."""
+
+    token = await login(client, ADMIN)
+    fixture, _, base = await _ready_step(client, token, "10", "6")
+
+    completed = await client.post(
+        f"{base}/complete", headers=auth(token), json={"actual_quantity": "4"}
+    )
+    assert completed.status_code == 200, completed.text
+
+    report = await client.get(
+        f"{API}/reports/turnover-abc",
+        headers=auth(token),
+        params={"warehouse_id": fixture["warehouse_id"]},
+    )
+    assert report.status_code == 200, report.text
+    shipped = {item["product_id"]: Decimal(item["shipped_quantity"]) for item in report.json()["items"]}
+    assert shipped == {fixture["product_id"]: Decimal("4")}

@@ -14,7 +14,6 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.orders.models import OutboundOrder, OutboundOrderItem
 from app.products.models import Product
 from app.reports.schemas import (
     AbcClassSummary,
@@ -24,8 +23,8 @@ from app.reports.schemas import (
 from app.stock.models import StockItem
 from app.tasks.priority import (
     DEFAULT_ANALYSIS_PERIOD_DAYS,
-    SHIPPED_ORDER_STATUSES,
     classify_by_volume,
+    shipped_by_product,
 )
 
 _SHARE_QUANT = Decimal("0.0001")
@@ -83,7 +82,7 @@ async def turnover_by_product(
     date_to: date | None = None,
     now: datetime | None = None,
 ) -> dict[int, Decimal]:
-    """Відвантажена кількість кожного товару складу за період."""
+    """Фактично відвантажена кількість кожного товару складу за період."""
 
     since, _period_end, upper_exclusive, _effective_days = resolve_period_bounds(
         period_days=period_days,
@@ -92,32 +91,12 @@ async def turnover_by_product(
         now=now,
     )
 
-    conditions = [
-        OutboundOrder.warehouse_id == warehouse_id,
-        OutboundOrder.order_status.in_(SHIPPED_ORDER_STATUSES),
-        OutboundOrder.created_at >= since,
-    ]
-    if upper_exclusive is not None:
-        conditions.append(OutboundOrder.created_at < upper_exclusive)
-
-    stmt = (
-        select(
-            OutboundOrderItem.product_id,
-            func.coalesce(func.sum(OutboundOrderItem.quantity), 0),
-        )
-        .join(
-            OutboundOrder,
-            OutboundOrderItem.outbound_order_id == OutboundOrder.id,
-        )
-        .where(*conditions)
-        .group_by(OutboundOrderItem.product_id)
+    return await shipped_by_product(
+        session,
+        warehouse_id,
+        since=since,
+        until=upper_exclusive,
     )
-    rows = (await session.execute(stmt)).all()
-    return {
-        int(product_id): Decimal(str(quantity))
-        for product_id, quantity in rows
-        if Decimal(str(quantity)) > 0
-    }
 
 
 async def stock_by_product(
