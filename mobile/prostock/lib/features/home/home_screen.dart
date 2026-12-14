@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 import '../../core/theme.dart';
 import '../auth/auth_controller.dart';
 import '../profile/profile_screen.dart';
+import '../shelves/shelf_contents.dart';
+import '../shelves/shelf_contents_screen.dart';
 import '../tasks/scanner_screen.dart';
 import '../tasks/task_queue_screen.dart';
 import '../tasks/tasks_repository.dart';
@@ -20,6 +22,7 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> {
   late final TasksRepository _repository;
+  late final ShelvesRepository _shelves;
   int _index = 0;
   int _queueVersion = 0;
 
@@ -27,6 +30,7 @@ class _HomeScreenState extends State<HomeScreen> {
   void initState() {
     super.initState();
     _repository = TasksRepository(widget.auth.api);
+    _shelves = ShelvesRepository(widget.auth.api);
   }
 
   void _exitScanner() {
@@ -35,6 +39,9 @@ class _HomeScreenState extends State<HomeScreen> {
       _queueVersion++;
     });
   }
+
+  /// Перегляд вмісту полиці за її QR - з черги або зі сканера без активного завдання.
+  void _scanShelf() => scanShelf(context, _shelves, widget.auth.user?.warehouseId);
 
   @override
   Widget build(BuildContext context) {
@@ -46,11 +53,14 @@ class _HomeScreenState extends State<HomeScreen> {
             key: ValueKey(_queueVersion),
             repository: _repository,
             user: widget.auth.user,
+            onScanShelf: _scanShelf,
+            shelves: _shelves,
           ),
           ScannerScreen(
             repository: _repository,
             onExit: _exitScanner,
             isActive: _index == 1,
+            onScanShelf: _scanShelf,
           ),
           ProfileScreen(auth: widget.auth),
         ],

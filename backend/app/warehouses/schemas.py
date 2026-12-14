@@ -285,5 +285,14 @@ class ShelfLpnResponse(BaseModel):
 class ShelfContentsResponse(BaseModel):
     shelf_id: int
     shelf_code: str
+    # Де полиця і наскільки заповнена - для екрана після сканування QR полиці.
+    rack_code: str | None = None
+    qr: str | None = None
+    status: ShelfStatus | None = None
+    inactive_reason: InactiveReason | None = None
+    volume_fill_percent: float = 0.0
+    weight_fill_percent: float = 0.0
+    used_weight_kg: float = 0.0
+    max_weight_kg: float = 0.0
     items: list[ShelfStockItemResponse]
     lpn_containers: list[ShelfLpnResponse]

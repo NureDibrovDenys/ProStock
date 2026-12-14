@@ -4,16 +4,29 @@ import 'package:flutter/material.dart';
 import '../../core/api_exception.dart';
 import '../../core/theme.dart';
 import '../auth/auth_user.dart';
+import '../shelves/shelf_contents.dart';
 import 'task_detail_screen.dart';
 import 'task_models.dart';
 import 'tasks_repository.dart';
 
 /// Черга завдань комірника: власні завдання та загальна черга складу.
 class TaskQueueScreen extends StatefulWidget {
-  const TaskQueueScreen({super.key, required this.repository, this.user});
+  const TaskQueueScreen({
+    super.key,
+    required this.repository,
+    this.user,
+    this.onScanShelf,
+    this.shelves,
+  });
 
   final TasksApi repository;
   final AuthUser? user;
+
+  /// Для перегляду вмісту полиці з екрана завдання.
+  final ShelvesApi? shelves;
+
+  /// Сканувати QR полиці й подивитися її вміст.
+  final VoidCallback? onScanShelf;
 
   @override
   State<TaskQueueScreen> createState() => _TaskQueueScreenState();
@@ -115,6 +128,7 @@ class _TaskQueueScreenState extends State<TaskQueueScreen> {
         builder: (_) => TaskDetailScreen(
           repository: widget.repository,
           taskId: task.id,
+          shelves: widget.shelves,
         ),
       ),
     );
@@ -125,7 +139,7 @@ class _TaskQueueScreenState extends State<TaskQueueScreen> {
   Widget build(BuildContext context) {
     return Column(
       children: [
-        _QueueHeader(user: widget.user),
+        _QueueHeader(user: widget.user, onScanShelf: widget.onScanShelf),
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
           child: ScrollConfiguration(
@@ -254,9 +268,10 @@ class _TaskQueueScreenState extends State<TaskQueueScreen> {
 
 /// Оливкова шапка з назвою, користувачем і індикатором зв'язку.
 class _QueueHeader extends StatelessWidget {
-  const _QueueHeader({this.user});
+  const _QueueHeader({this.user, this.onScanShelf});
 
   final AuthUser? user;
+  final VoidCallback? onScanShelf;
 
   @override
   Widget build(BuildContext context) {
@@ -296,6 +311,31 @@ class _QueueHeader extends StatelessWidget {
                   ],
                 ),
               ),
+              if (onScanShelf != null) ...[
+                Material(
+                  color: AppColors.onPrimary.withValues(alpha: 0.2),
+                  borderRadius: BorderRadius.circular(999),
+                  child: InkWell(
+                    onTap: onScanShelf,
+                    borderRadius: BorderRadius.circular(999),
+                    child: const Padding(
+                      padding: EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.shelves, size: 14, color: AppColors.onPrimary),
+                          SizedBox(width: 6),
+                          Text(
+                            'Полиця',
+                            style: TextStyle(color: AppColors.onPrimary, fontSize: 12),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+              ],
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                 decoration: BoxDecoration(
