@@ -166,7 +166,7 @@ class LpnScanResponse(BaseModel):
 
 
 class StepCompleteRequest(BaseModel):
-    """Підтвердження кроку розміщення."""
+    """Підтвердження кроку розміщення або відбору."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -174,7 +174,8 @@ class StepCompleteRequest(BaseModel):
         default=None,
         ge=0,
         description=(
-            "Скільки фактично розміщено; "
-            "якщо не вказано - планова кількість кроку"
+            "Скільки фактично розміщено чи відібрано; "
+            "якщо не вказано - планова кількість кроку. "
+            "Для відбору - від 0 до планової, нестача лишається на полиці"
         ),
     )

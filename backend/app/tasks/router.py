@@ -106,6 +106,26 @@ def _resolve_task_completed_by_user_id(task: WarehouseTask) -> int | None:
     return None
 
 
+async def _take_on_first_scan(
+    session: AsyncSession,
+    task: WarehouseTask,
+    current_user: dict,
+) -> WarehouseTask:
+    """Скан нового завдання бере його в роботу, як «Взяти в роботу».
+
+    Мобільний застосунок дає сканувати лише взяте завдання, а це запобіжник
+    для інших клієнтів: раніше скан міняв статус, але не додавав виконавця,
+    і завдання лишалось у загальній черзі.
+    """
+
+    if task.task_status not in (TaskStatus.NEW, TaskStatus.ASSIGNED):
+        return task
+    try:
+        return await task_service.start_task(session, task, _extract_user_id(current_user))
+    except task_service.StepStateError as error:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from error
+
+
 def _task_invoice_number(task: WarehouseTask) -> str:
     """Номер накладної завдання: прихідної або вихідної."""
 
@@ -615,6 +635,7 @@ async def accept_lpn(
     task: WarehouseTask = await _load_task(session, task_id)
     _check_warehouse_access(current_user, task.warehouse_id)
     _ensure_storekeeper_can_work(current_user, task)
+    task = await _take_on_first_scan(session, task, current_user)
 
     try:
         result = await task_service.accept_lpn(session, task, step_id, data.qr)
@@ -664,6 +685,7 @@ async def scan_step(
     task: WarehouseTask = await _load_task(session, task_id)
     _check_warehouse_access(current_user, task.warehouse_id)
     _ensure_storekeeper_can_work(current_user, task)
+    task = await _take_on_first_scan(session, task, current_user)
 
     try:
         if task.task_type == TaskType.PICKING:
@@ -705,9 +727,11 @@ async def scan_step(
 @warehouse_tasks_router.post(
     "/{task_id}/steps/{step_id}/complete",
     response_model=WarehouseTaskResponse,
-    summary="Підтвердити крок розміщення",
+    summary="Підтвердити крок розміщення або відбору",
     description=(
-        "Позначає крок виконаним. Коли всі кроки підтверджені, "
+        "Позначає крок виконаним. Для відбору actual_quantity - скільки "
+        "фактично взято (від 0 до планової, за замовчуванням планова); "
+        "списується лише вона. Коли всі кроки підтверджені, "
         "завдання автоматично стає completed."
     ),
 )
@@ -769,6 +793,7 @@ async def complete_step(
                 "lpn_container_id": completed_step.lpn_container_id if completed_step else None,
                 "lpn_qr": lpn_value,
                 "quantity": str(completed_step.actual_quantity) if completed_step else None,
+                "planned_quantity": str(completed_step.planned_quantity) if completed_step else None,
                 "task_status": task.task_status.value,
             },
             request=request,

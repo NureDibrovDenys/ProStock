@@ -744,7 +744,7 @@ export interface TaskScanResult {
  * Де зараз LPN-контейнер: planned - місце зарезервоване, received - комірник
  * відсканував контейнер, stored - стоїть на полиці, canceled - накладну скасовано.
  */
-export type LpnStatus = 'planned' | 'received' | 'stored' | 'canceled';
+export type LpnStatus = 'planned' | 'received' | 'stored' | 'canceled' | 'shipped';
 
 /** LPN-контейнер (етикетка) з проведеної прихідної накладної. */
 export interface LpnContainer {
