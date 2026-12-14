@@ -380,3 +380,97 @@ class ShelfInfo {
   final bool isOccupied;
   final double fillPercent;
 }
+
+/// Позиція товару на полиці (`GET .../shelves/{shelf_id}/contents`).
+class ShelfStockItem {
+  const ShelfStockItem({
+    required this.stockItemId,
+    required this.productId,
+    required this.productName,
+    required this.skuCode,
+    required this.quantity,
+    required this.packageType,
+    this.lpnContainerId,
+    this.lpnQr,
+    this.inboundOrderId,
+    this.batch,
+  });
+
+  factory ShelfStockItem.fromJson(Map<String, dynamic> json) {
+    return ShelfStockItem(
+      stockItemId: json['stock_item_id'] as int,
+      productId: json['product_id'] as int,
+      productName: json['product_name'] as String? ?? '',
+      skuCode: json['sku_code'] as String? ?? '',
+      quantity: json['quantity']?.toString() ?? '0',
+      packageType: json['package_type'] as String? ?? '',
+      lpnContainerId: json['lpn_container_id'] as int?,
+      lpnQr: json['lpn_qr'] as String?,
+      inboundOrderId: json['inbound_order_id'] as int?,
+      batch: json['batch'] as String?,
+    );
+  }
+
+  final int stockItemId;
+  final int productId;
+  final String productName;
+  final String skuCode;
+  final String quantity;
+  final String packageType;
+  final int? lpnContainerId;
+  final String? lpnQr;
+  final int? inboundOrderId;
+  final String? batch;
+}
+
+/// LPN-контейнер, пов'язаний із полицею (`GET .../shelves/{shelf_id}/contents`).
+class ShelfLpnContainer {
+  const ShelfLpnContainer({
+    required this.id,
+    required this.qr,
+    required this.status,
+    this.quantity,
+  });
+
+  factory ShelfLpnContainer.fromJson(Map<String, dynamic> json) {
+    return ShelfLpnContainer(
+      id: json['lpn_container_id'] as int,
+      qr: json['qr'] as String? ?? '',
+      quantity: json['quantity']?.toString(),
+      status: parseLpnStatus(json['status'] as String?) ?? LpnStatus.planned,
+    );
+  }
+
+  final int id;
+  final String qr;
+  final String? quantity;
+  final LpnStatus status;
+}
+
+/// Вміст полиці: залишки товарів за партіями та LPN-контейнери.
+class ShelfContents {
+  const ShelfContents({
+    required this.shelfId,
+    required this.shelfCode,
+    required this.items,
+    required this.lpnContainers,
+  });
+
+  factory ShelfContents.fromJson(Map<String, dynamic> json) {
+    return ShelfContents(
+      shelfId: json['shelf_id'] as int,
+      shelfCode: json['shelf_code'] as String? ?? '',
+      items: (json['items'] as List<dynamic>? ?? [])
+          .map((item) => ShelfStockItem.fromJson(item as Map<String, dynamic>))
+          .toList(),
+      lpnContainers: (json['lpn_containers'] as List<dynamic>? ?? [])
+          .map((item) => ShelfLpnContainer.fromJson(item as Map<String, dynamic>))
+          .toList(),
+    );
+  }
+
+  final int shelfId;
+  final String shelfCode;
+  final List<ShelfStockItem> items;
+  final List<ShelfLpnContainer> lpnContainers;
+}

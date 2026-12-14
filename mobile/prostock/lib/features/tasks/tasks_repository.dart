@@ -28,6 +28,9 @@ abstract interface class TasksApi {
 
   /// Полиці стелажа із заповненістю — список біля цільової полиці.
   Future<List<ShelfInfo>> rackShelves(int warehouseId, String rackCode);
+
+  /// Вміст конкретної полиці: залишки товарів та пов'язані LPN-контейнери.
+  Future<ShelfContents> shelfContents(int warehouseId, String rackCode, int shelfId);
 }
 
 const kTaskPageSize = 20;
@@ -145,6 +148,23 @@ class TasksRepository implements TasksApi {
       return (response.data ?? [])
           .map((item) => ShelfInfo.fromJson(item as Map<String, dynamic>))
           .toList();
+    } on DioException catch (e) {
+      throw ApiException.fromDio(e);
+    }
+  }
+
+  @override
+  Future<ShelfContents> shelfContents(
+    int warehouseId,
+    String rackCode,
+    int shelfId,
+  ) async {
+    try {
+      final encodedRack = Uri.encodeComponent(rackCode);
+      final response = await _api.dio.get<Map<String, dynamic>>(
+        '/warehouses/$warehouseId/racks/$encodedRack/shelves/$shelfId/contents',
+      );
+      return ShelfContents.fromJson(response.data!);
     } on DioException catch (e) {
       throw ApiException.fromDio(e);
     }

@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import '../../core/api_exception.dart';
 import '../../core/theme.dart';
 import 'qr_scan_screen.dart';
+import 'shelf_contents_sheet.dart';
 import 'task_models.dart';
 import 'tasks_repository.dart';
 
@@ -336,6 +337,15 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
                     shelves: _shelves,
                     targetShelfId: current.targetShelfId,
                     confirmed: current.shelfConfirmedAt != null,
+                    onTapShelf: current.targetRackCode == null
+                        ? null
+                        : (shelf) => showShelfContentsSheet(
+                              context,
+                              repository: widget.repository,
+                              warehouseId: task.warehouseId,
+                              rackCode: current.targetRackCode!,
+                              shelf: shelf,
+                            ),
                   ),
                 ],
                 if (_scan != null) ...[
@@ -704,11 +714,13 @@ class _ShelfListCard extends StatelessWidget {
     required this.shelves,
     required this.targetShelfId,
     required this.confirmed,
+    this.onTapShelf,
   });
 
   final List<ShelfInfo> shelves;
   final int? targetShelfId;
   final bool confirmed;
+  final ValueChanged<ShelfInfo>? onTapShelf;
 
   @override
   Widget build(BuildContext context) {
@@ -726,6 +738,7 @@ class _ShelfListCard extends StatelessWidget {
               shelf: shelf,
               isTarget: shelf.id == targetShelfId,
               confirmed: confirmed && shelf.id == targetShelfId,
+              onTap: onTapShelf == null ? null : () => onTapShelf!(shelf),
             ),
         ],
       ),
@@ -738,11 +751,13 @@ class _ShelfRow extends StatelessWidget {
     required this.shelf,
     required this.isTarget,
     required this.confirmed,
+    this.onTap,
   });
 
   final ShelfInfo shelf;
   final bool isTarget;
   final bool confirmed;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
@@ -773,55 +788,65 @@ class _ShelfRow extends StatelessWidget {
                 ? 'зайнята'
                 : 'вільна';
 
-    return Container(
-      margin: const EdgeInsets.symmetric(vertical: 3),
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
-      decoration: BoxDecoration(
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 3),
+      child: InkWell(
+        onTap: onTap,
         borderRadius: BorderRadius.circular(10),
-        border: Border.all(
-          color: color,
-          width: isTarget || confirmed ? 1.5 : 1,
-        ),
-      ),
-      child: Row(
-        children: [
-          Icon(icon, size: 16, color: iconColor),
-          const SizedBox(width: 8),
-          Text(
-            shelf.code,
-            style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
-          ),
-          const SizedBox(width: 6),
-          Expanded(
-            child: Text(
-              status,
-              style: TextStyle(
-                color: confirmed ? AppColors.success : AppColors.muted,
-                fontSize: 11,
-              ),
-              overflow: TextOverflow.ellipsis,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(
+              color: color,
+              width: isTarget || confirmed ? 1.5 : 1,
             ),
           ),
-          if (isTarget) ...[
-            SizedBox(
-              width: 48,
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(4),
-                child: LinearProgressIndicator(
-                  value: shelf.fillPercent / 100,
-                  minHeight: 5,
-                  color: confirmed ? AppColors.success : AppColors.primary,
-                  backgroundColor: AppColors.border,
+          child: Row(
+            children: [
+              Icon(icon, size: 16, color: iconColor),
+              const SizedBox(width: 8),
+              Text(
+                shelf.code,
+                style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  status,
+                  style: TextStyle(
+                    color: confirmed ? AppColors.success : AppColors.muted,
+                    fontSize: 11,
+                  ),
+                  overflow: TextOverflow.ellipsis,
                 ),
               ),
-            ),
-            const SizedBox(width: 8),
-          ],
-          Text(
-            '${shelf.fillPercent.round()}%',
-            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+              if (isTarget) ...[
+                SizedBox(
+                  width: 48,
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(4),
+                    child: LinearProgressIndicator(
+                      value: shelf.fillPercent / 100,
+                      minHeight: 5,
+                      color: confirmed ? AppColors.success : AppColors.primary,
+                      backgroundColor: AppColors.border,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+              ],
+              Text(
+                '${shelf.fillPercent.round()}%',
+                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+              ),
+              if (onTap != null) ...[
+                const SizedBox(width: 4),
+                const Icon(Icons.chevron_right, size: 16, color: AppColors.muted),
+              ],
+            ],
           ),
-        ],
+        ),
       ),
     );
   }
