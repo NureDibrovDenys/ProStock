@@ -69,7 +69,7 @@ class PickQuantityField extends StatelessWidget {
                 const SizedBox(width: 6),
                 Expanded(
                   child: Text(
-                    'Нестача $shortage од. — залишок лишиться на полиці за обліком',
+                    'Нестача $shortage од. — буде списана із залишку полиці',
                     style: const TextStyle(color: AppColors.warningChipText, fontSize: 12),
                   ),
                 ),

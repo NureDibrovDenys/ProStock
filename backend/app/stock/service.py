@@ -1133,6 +1133,67 @@ async def pick_from_shelf(
     return requested
 
 
+async def write_off_pick_shortage(
+    session: AsyncSession,
+    warehouse_id: int,
+    *,
+    product_id: int,
+    package_type: str,
+    shelf_id: int,
+    quantity: Decimal,
+    lpn_container_id: int | None = None,
+    user_id: int | None = None,
+) -> Decimal:
+    """Списує нестачу, виявлену на кроці відбору, корекцією залишку.
+
+    Комірник не знайшов на полиці частину запланованого товару, тож за обліком
+    його там бути не повинно: інакше наступний відбір знову піде по нього.
+    Списує не більше, ніж є за обліком; повертає фактично списану кількість.
+    """
+
+    shortage: Decimal = Decimal(str(quantity))
+    if shortage <= ZERO:
+        return ZERO
+    # Відбір цього ж кроку змінив рядок у сесії; без flush свіже читання
+    # (populate_existing) затерло б його старим значенням з бази.
+    await session.flush()
+    conditions = [
+        StockItem.warehouse_id == warehouse_id,
+        StockItem.product_id == product_id,
+        StockItem.package_type == package_type,
+        StockItem.shelf_id == shelf_id,
+    ]
+    if lpn_container_id is not None:
+        conditions.append(StockItem.lpn_container_id == lpn_container_id)
+    stock_item: StockItem | None = await session.scalar(
+        select(StockItem)
+        .where(*conditions)
+        .order_by(StockItem.created_at, StockItem.id)
+        .limit(1)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if stock_item is None:
+        return ZERO
+
+    written_off: Decimal = min(shortage, Decimal(str(stock_item.quantity)))
+    if written_off <= ZERO:
+        return ZERO
+    stock_item.quantity = Decimal(str(stock_item.quantity)) - written_off
+    if stock_item.quantity == 0:
+        await session.delete(stock_item)
+    record_stock_correction(
+        session,
+        warehouse_id=warehouse_id,
+        product_id=product_id,
+        shelf_id=shelf_id,
+        quantity_delta=-written_off,
+        lpn_container_id=lpn_container_id,
+        user_id=user_id,
+    )
+    return written_off
+
+
 def record_stock_correction(
     session: AsyncSession,
     *,
