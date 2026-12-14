@@ -9,8 +9,8 @@ from httpx import AsyncClient
 from sqlalchemy import select
 
 from app.core.db import async_session_maker
-from app.core.enums import LpnStatus
-from app.stock.models import LpnContainer, StockItem
+from app.core.enums import LpnStatus, StockMovementType
+from app.stock.models import LpnContainer, StockItem, StockMovement
 from app.warehouses.models import Shelf
 from tests.utils import (
     ADMIN,
@@ -415,7 +415,22 @@ async def _shelf_state(fixture: dict, lpn_qr: str) -> tuple[Decimal, LpnContaine
         return on_shelf, container
 
 
-async def test_pick_with_shortage_writes_off_only_actual(client: AsyncClient) -> None:
+async def _corrections(fixture: dict) -> list[Decimal]:
+    """Кількості рухів типу «корекція» по товару фікстури."""
+
+    async with async_session_maker() as session:
+        return [
+            Decimal(str(movement.quantity))
+            for movement in await session.scalars(
+                select(StockMovement).where(
+                    StockMovement.product_id == fixture["product_id"],
+                    StockMovement.movement_type == StockMovementType.CORRECTION,
+                )
+            )
+        ]
+
+
+async def test_pick_shortage_is_written_off_by_correction(client: AsyncClient) -> None:
     token = await login(client, ADMIN)
     fixture, step, base = await _ready_step(client, token, "10", "6")
 
@@ -432,10 +447,12 @@ async def test_pick_with_shortage_writes_off_only_actual(client: AsyncClient) ->
     order = await client.get(f"{OUTBOUND}/{fixture['order_id']}", headers=auth(token))
     assert order.json()["order_status"] == "completed"
 
+    # 10 за обліком: 4 поїхало клієнту, 2 не знайшли - списано корекцією, 4 лишилось.
     on_shelf, container = await _shelf_state(fixture, step["lpn_qr"])
-    assert on_shelf == Decimal("6")
-    assert Decimal(str(container.quantity)) == Decimal("6")
+    assert on_shelf == Decimal("4")
+    assert Decimal(str(container.quantity)) == Decimal("4")
     assert container.status == LpnStatus.STORED
+    assert await _corrections(fixture) == [Decimal("-2")]
 
 
 async def test_pick_more_than_planned_is_rejected(client: AsyncClient) -> None:
@@ -462,7 +479,7 @@ async def test_pick_negative_quantity_is_invalid(client: AsyncClient) -> None:
     assert negative.status_code == 422, negative.text
 
 
-async def test_pick_nothing_found_keeps_stock(client: AsyncClient) -> None:
+async def test_pick_nothing_found_writes_off_planned(client: AsyncClient) -> None:
     token = await login(client, ADMIN)
     fixture, step, base = await _ready_step(client, token, "10", "6")
 
@@ -473,8 +490,9 @@ async def test_pick_nothing_found_keeps_stock(client: AsyncClient) -> None:
     assert Decimal(completed.json()["steps"][0]["actual_quantity"]) == Decimal("0")
 
     on_shelf, container = await _shelf_state(fixture, step["lpn_qr"])
-    assert on_shelf == Decimal("10")
+    assert on_shelf == Decimal("4")
     assert container.status == LpnStatus.STORED
+    assert await _corrections(fixture) == [Decimal("-6")]
 
 
 async def test_whole_lpn_picked_becomes_shipped(client: AsyncClient) -> None:
@@ -499,3 +517,46 @@ async def test_whole_lpn_picked_becomes_shipped(client: AsyncClient) -> None:
     )
     assert contents.status_code == 200, contents.text
     assert step["lpn_qr"] not in {lpn["qr"] for lpn in contents.json()["lpn_containers"]}
+
+
+async def test_shortage_empties_box_and_marks_it_shipped(client: AsyncClient) -> None:
+    token = await login(client, ADMIN)
+    fixture, step, base = await _ready_step(client, token, "6", "6")
+
+    completed = await client.post(
+        f"{base}/complete", headers=auth(token), json={"actual_quantity": "4"}
+    )
+    assert completed.status_code == 200, completed.text
+
+    # У коробці за обліком було 6, знайшли 4: решту списано, коробка порожня.
+    on_shelf, container = await _shelf_state(fixture, step["lpn_qr"])
+    assert on_shelf == Decimal("0")
+    assert Decimal(str(container.quantity)) == Decimal("0")
+    assert container.status == LpnStatus.SHIPPED
+    assert await _corrections(fixture) == [Decimal("-2")]
+
+
+async def test_full_pick_makes_no_correction(client: AsyncClient) -> None:
+    token = await login(client, ADMIN)
+    fixture, _, base = await _ready_step(client, token, "10", "6")
+
+    completed = await client.post(f"{base}/complete", headers=auth(token), json={})
+    assert completed.status_code == 200, completed.text
+    assert await _corrections(fixture) == []
+
+
+async def test_pick_task_creation_is_logged_as_outbound_posting(client: AsyncClient) -> None:
+    """Проведення вихідної накладної = формування відбору; дашборд його рахує."""
+
+    token = await login(client, ADMIN)
+    fixture = await _fixture(client, token)
+    await _stock_in(client, token, fixture, "10")
+    order_id = await _outbound(client, token, fixture, "4")
+    task = await _create_task(client, token, order_id)
+
+    dashboard = await client.get(
+        f"{API}/warehouses/{fixture['warehouse_id']}/dashboard", headers=auth(token)
+    )
+    assert dashboard.status_code == 200, dashboard.text
+    actions = [op["action"] for op in dashboard.json()["recent_operations"]]
+    assert f"Проведено видаткову накладну №{task['invoice_number']}" in actions
