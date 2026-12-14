@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -30,6 +31,11 @@ from app.tasks.priority import (
 _SHARE_QUANT = Decimal("0.0001")
 ABC_CLASSES: tuple[str, ...] = ("A", "B", "C")
 
+#: Межі календарних діб звіту трактуємо за київським часом (як і «операції
+#: за день» на дашборді), а не за UTC, інакше накладні, створені між 00:00
+#: та 02:00 (влітку - до 03:00) за Києвом, потрапляли б у попередній день.
+KYIV_TZ = ZoneInfo("Europe/Kyiv")
+
 
 def _share(part: Decimal, total: Decimal) -> Decimal:
     """Частка з округленням до 4 знаків; нуль для порожнього обороту."""
@@ -46,13 +52,20 @@ def resolve_period_bounds(
     date_to: date | None = None,
     now: datetime | None = None,
 ) -> tuple[datetime, datetime, datetime | None, int]:
-    """Повертає (period_start, period_end, upper_exclusive, effective_period_days)."""
+    """Повертає (period_start, period_end, upper_exclusive, effective_period_days).
+
+    Для власного періоду межі діб беруться за київським часом (Europe/Kyiv)
+    і повертаються в UTC, щоб коректно порівнювати з `created_at` у БД.
+    """
+
     moment: datetime = now or datetime.now(tz=timezone.utc)
     if date_from is not None and date_to is not None:
-        period_start = datetime.combine(date_from, time.min, tzinfo=timezone.utc)
+        period_start = datetime.combine(
+            date_from, time.min, tzinfo=KYIV_TZ
+        ).astimezone(timezone.utc)
         upper_exclusive = datetime.combine(
-            date_to + timedelta(days=1), time.min, tzinfo=timezone.utc
-        )
+            date_to + timedelta(days=1), time.min, tzinfo=KYIV_TZ
+        ).astimezone(timezone.utc)
         period_end = upper_exclusive - timedelta(microseconds=1)
         effective_days = (date_to - date_from).days + 1
         return period_start, period_end, upper_exclusive, effective_days
