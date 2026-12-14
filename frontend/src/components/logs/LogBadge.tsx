@@ -2,21 +2,31 @@ import {
   ArrowDown,
   ArrowUp,
   Check,
+  ClipboardList,
   KeyRound,
   ListChecks,
   Lock,
   LogIn,
+  Map as MapIcon,
   Pencil,
   Plus,
+  Scale,
   Trash2,
   TriangleAlert,
   Upload,
   X,
   type LucideIcon,
 } from 'lucide-react';
-import type { AuditEventType, StockMovementType } from '../../api/logs';
+import type { AuditEventType, MovementKind, StockMovementType } from '../../api/logs';
 import { cx } from '../../lib/cx';
-import { EVENT_TONES, MOVEMENT_TONES, eventLabel, movementLabel, type EventTone } from '../../lib/logs';
+import {
+  EVENT_TONES,
+  MOVEMENT_KIND_TONES,
+  eventLabel,
+  movementKind,
+  movementLabel,
+  type EventTone,
+} from '../../lib/logs';
 import styles from './LogBadge.module.css';
 
 const EVENT_ICONS: Record<AuditEventType, LucideIcon> = {
@@ -34,12 +44,18 @@ const EVENT_ICONS: Record<AuditEventType, LucideIcon> = {
   order_posted: Check,
   order_cancelled: X,
   task_step_completed: ListChecks,
+  warehouse_created: Plus,
+  warehouse_updated: Pencil,
+  warehouse_deleted: Trash2,
+  topology_updated: MapIcon,
+  task_created: ClipboardList,
+  stock_adjusted: Scale,
 };
 
-const MOVEMENT_ICONS: Record<StockMovementType, LucideIcon> = {
-  inbound_order: ArrowDown,
-  outbound_order: ArrowUp,
-  manual: Pencil,
+const MOVEMENT_ICONS: Record<MovementKind, LucideIcon> = {
+  putaway: ArrowDown,
+  picking: ArrowUp,
+  correction: Pencil,
 };
 
 function Badge({ tone, icon: Icon, label }: { tone: EventTone; icon?: LucideIcon; label: string }) {
@@ -56,5 +72,12 @@ export function EventBadge({ action }: { action: AuditEventType }) {
 }
 
 export function MovementBadge({ type }: { type: StockMovementType }) {
-  return <Badge tone={MOVEMENT_TONES[type] ?? 'neutral'} icon={MOVEMENT_ICONS[type]} label={movementLabel(type)} />;
+  const kind = movementKind(type);
+  return (
+    <Badge
+      tone={kind ? MOVEMENT_KIND_TONES[kind] : 'neutral'}
+      icon={kind ? MOVEMENT_ICONS[kind] : undefined}
+      label={movementLabel(type)}
+    />
+  );
 }

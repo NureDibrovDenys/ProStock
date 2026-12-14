@@ -4,6 +4,7 @@ import type {
   RackDetails,
   RackSummary,
   Shelf,
+  ShelfContents,
   ShelfInput,
   ShelfPatch,
   Warehouse,
@@ -18,7 +19,8 @@ export const getWarehouse = (warehouseId: number) => request<Warehouse>(`/wareho
 export const getWarehouses = () => request<Warehouse[]>('/warehouses');
 
 /** POST /api/v1/warehouses - створення складу (лише root / administrator). */
-export const createWarehouse = (data: WarehouseInput) => request<Warehouse>('/warehouses', { method: 'POST', body: data });
+export const createWarehouse = (data: WarehouseInput) =>
+  request<Warehouse>('/warehouses', { method: 'POST', body: data });
 
 /** PATCH /api/v1/warehouses/{id} - зміна назви, адреси чи площі (лише root / administrator). */
 export const updateWarehouse = (warehouseId: number, data: Partial<WarehouseInput>) =>
@@ -61,6 +63,12 @@ export const listShelves = (warehouseId: number, rackCode: string) =>
 /** GET /api/v1/warehouses/{id}/racks/{rack_code}/shelves/{shelf_id} - повні дані полиці. */
 export const getShelf = (warehouseId: number, rackCode: string, shelfId: number) =>
   request<Shelf>(`/warehouses/${warehouseId}/racks/${encodeURIComponent(rackCode)}/shelves/${shelfId}`);
+
+/** GET .../shelves/{shelf_id}/contents - товари на полиці за партіями та LPN-контейнери. */
+export const getShelfContents = (warehouseId: number, rackCode: string, shelfId: number) =>
+  request<ShelfContents>(
+    `/warehouses/${warehouseId}/racks/${encodeURIComponent(rackCode)}/shelves/${shelfId}/contents`,
+  );
 
 /** POST /api/v1/warehouses/{id}/racks/{rack_code}/shelves - створення полиці (адмін / менеджер). */
 export const createShelf = (warehouseId: number, rackCode: string, data: ShelfInput) =>

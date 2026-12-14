@@ -270,7 +270,14 @@ async def test_movement_log_lists_putaway_with_filters(client: AsyncClient):
     body = response.json()
     assert body["total"] >= 1
     item = body["items"][0]
-    assert {"movement_id", "sku_code", "shelf_code", "rack_code", "quantity", "movement_type", "order_id"} <= set(item)
+    assert {
+        "movement_id", "sku_code", "quantity", "movement_type", "order_id",
+        "source_shelf_id", "source_shelf_code", "source_rack_code",
+        "destination_shelf_id", "destination_shelf_code", "destination_rack_code",
+    } <= set(item)
+    # розміщення: товар прийшов на полицю, полиці-джерела немає
+    assert item["destination_shelf_id"] is not None and item["destination_shelf_code"]
+    assert item["source_shelf_id"] is None
     assert all(i["warehouse_id"] == fx["warehouse_id"] and i["product_id"] == fx["product_id"] for i in body["items"])
     assert (await client.get(
         MOVEMENTS, headers=auth(token), params={"order_id": 999_999_999},

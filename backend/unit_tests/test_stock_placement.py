@@ -117,7 +117,7 @@ async def test_best_fit_selection(monkeypatch):
 
     assert shortages == []
     assert len(placements) == 1
-    assert placements[0]["shelf_id"] == 2
+    assert placements[0]["destination_shelf_id"] == 2
 
 
 @pytest.mark.asyncio
@@ -138,7 +138,7 @@ async def test_weight_limit(monkeypatch):
     assert sum(p["quantity"] for p in placements) == Decimal("1")
     assert sum(
         p["quantity"] * product.weight
-        for p in placements if p["shelf_id"] == 1
+        for p in placements if p["destination_shelf_id"] == 1
     ) <= Decimal("5")
 
 
@@ -158,7 +158,7 @@ async def test_skip_shelf_with_wrong_dimensions(monkeypatch):
 
     assert shortages == []
     assert len(placements) == 1
-    assert placements[0]["shelf_id"] == 2
+    assert placements[0]["destination_shelf_id"] == 2
 
 
 @pytest.mark.asyncio
@@ -232,7 +232,7 @@ async def test_used_capacity(monkeypatch):
 
     assert shortages == []
     assert len(placements) == 1
-    assert placements[0]["shelf_id"] == 2
+    assert placements[0]["destination_shelf_id"] == 2
 
 
 @pytest.mark.asyncio

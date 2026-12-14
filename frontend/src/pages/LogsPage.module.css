@@ -103,6 +103,42 @@
   padding: 8px 10px;
 }
 
+.textFilter {
+  flex: 0 1 180px;
+  min-width: 140px;
+  padding: 9px 12px;
+  border: 1px solid var(--color-input-border);
+  border-radius: var(--radius-sm);
+  background-color: var(--color-surface);
+  font-size: 14px;
+}
+
+.rackFilter {
+  flex-basis: 110px;
+  min-width: 90px;
+}
+
+.textFilter:focus {
+  outline: none;
+  border-color: var(--color-primary);
+  box-shadow: 0 0 0 3px rgba(101, 107, 70, 0.16);
+}
+
+/* Партія / LPN у таблиці: клік ставить фільтр за цим значенням */
+.filterLink {
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--color-primary);
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.filterLink:hover {
+  text-decoration: underline;
+}
+
 .filterSelect {
   flex: 0 1 170px;
   min-width: 130px;
@@ -317,8 +353,22 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* Полиця «звідки → куди»: відсутній бік руху (прихід ззовні, відвантаження) - приглушено */
+.routeArrow {
+  color: var(--color-muted);
+}
+
+.routeNone {
+  color: var(--color-muted);
+  font-style: italic;
+}
+
+/* Кількість - по центру колонки: і заголовок, і значення (у .table th стоїть left) */
+.table .num {
+  text-align: center;
+}
+
 .num {
-  text-align: right;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }

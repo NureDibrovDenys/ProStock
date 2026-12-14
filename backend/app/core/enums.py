@@ -82,6 +82,9 @@ class StockMovementType(str, Enum):
     INBOUND_ORDER = "inbound_order"  # приймання за прихідною накладною
     OUTBOUND_ORDER = "outbound_order"  # відвантаження за вихідною накладною
     MANUAL = "manual"  # ручна корекція залишку
+    PUTAWAY = "putaway"  # розміщення товару на полицю
+    PICKING = "picking"  # відбір товару з полиці
+    CORRECTION = "correction"  # корекція залишку
 
 
 class OrderType(str, Enum):
@@ -127,6 +130,11 @@ class AuditEventType(str, Enum):
     USER_UPDATED = "user_updated"
     USER_DELETED = "user_deleted"
     
+    WAREHOUSE_CREATED = "warehouse_created"
+    WAREHOUSE_UPDATED = "warehouse_updated"
+    WAREHOUSE_DELETED = "warehouse_deleted"
+    TOPOLOGY_UPDATED = "topology_updated"
+    
     PRODUCT_CREATED = "product_created"
     PRODUCT_UPDATED = "product_updated"
     PRODUCT_DELETED = "product_deleted"
@@ -135,16 +143,23 @@ class AuditEventType(str, Enum):
     ORDER_POSTED = "order_posted"
     ORDER_CANCELLED = "order_cancelled"
     
+    TASK_CREATED = "task_created"
     TASK_STEP_COMPLETED = "task_step_completed"
+    
+    STOCK_ADJUSTED = "stock_adjusted"
 
 
 class AuditEntityType(str, Enum):
     USER = "user"
+    WAREHOUSE = "warehouse"
+    RACK = "rack"
+    SHELF = "shelf"
     PRODUCT = "product"
     INBOUND_ORDER = "inbound_order"
     OUTBOUND_ORDER = "outbound_order"
     WAREHOUSE_TASK = "warehouse_task"
     WAREHOUSE_TASK_STEP = "warehouse_task_step"
+    STOCK_ITEM = "stock_item"
 
 
 #: LPN у цих статусах ще не на полиці, але місце під них уже зайняте.
