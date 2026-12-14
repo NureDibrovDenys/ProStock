@@ -50,6 +50,17 @@ class AuthController extends ChangeNotifier {
     _setUser(user);
   }
 
+  Future<void> changePassword(
+    String currentPassword,
+    String newPassword,
+  ) async {
+    final user = await _repository.changePassword(
+      currentPassword: currentPassword,
+      newPassword: newPassword,
+    );
+    _setUser(user);
+  }
+
   Future<void> logout() async {
     await _repository.logout();
     _setUser(null);

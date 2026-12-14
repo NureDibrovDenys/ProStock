@@ -18,12 +18,34 @@ class AuthRepository {
         '/auth/login',
         data: {'email': email, 'password': password},
       );
-      final data = response.data!;
-      _api.accessToken = data['access_token'] as String;
-      return AuthUser.fromJson(data['user'] as Map<String, dynamic>);
+      return _applySession(response.data!);
     } on DioException catch (e) {
       throw ApiException.fromDio(e);
     }
+  }
+
+  /// Змінює власний пароль; сервер перевипускає access і refresh токени.
+  Future<AuthUser> changePassword({
+    required String currentPassword,
+    required String newPassword,
+  }) async {
+    try {
+      final response = await _api.dio.post<Map<String, dynamic>>(
+        '/auth/change-password',
+        data: {
+          'current_password': currentPassword,
+          'new_password': newPassword,
+        },
+      );
+      return _applySession(response.data!);
+    } on DioException catch (e) {
+      throw ApiException.fromDio(e);
+    }
+  }
+
+  AuthUser _applySession(Map<String, dynamic> data) {
+    _api.accessToken = data['access_token'] as String;
+    return AuthUser.fromJson(data['user'] as Map<String, dynamic>);
   }
 
   /// Відновлює сесію за збереженим refresh-cookie.
