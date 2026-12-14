@@ -19,8 +19,10 @@ export function validateEmail(value: string): string | undefined {
 
 export function validateLoginPassword(value: string): string | undefined {
   if (!value) return 'Введіть пароль';
-  if (value.length < MIN_PASSWORD_LENGTH) return `Пароль має містити щонайменше ${MIN_PASSWORD_LENGTH} символів`;
-  if (value.length > MAX_PASSWORD_LENGTH) return `Пароль має містити не більше ${MAX_PASSWORD_LENGTH} символів`;
+  // Рахуємо символи, а не одиниці UTF-16: емодзі в JS - це 2 одиниці, а бекенд бачить 1 символ.
+  const length = Array.from(value).length;
+  if (length < MIN_PASSWORD_LENGTH) return `Пароль має містити щонайменше ${MIN_PASSWORD_LENGTH} символів`;
+  if (length > MAX_PASSWORD_LENGTH) return `Пароль має містити не більше ${MAX_PASSWORD_LENGTH} символів`;
   if (new TextEncoder().encode(value).length > MAX_PASSWORD_BYTES) return 'Пароль занадто довгий';
   return undefined;
 }
