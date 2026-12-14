@@ -1519,6 +1519,22 @@ async def create_pick_task_from_outbound_order(
             request=request,
             commit=False,
         )
+        # Проведення вихідної накладної тепер і є формування завдання на відбір;
+        # дашборд рахує проведені накладні саме за цією подією.
+        await audit_crud.create_audit_log(
+            session,
+            action=AuditEventType.ORDER_POSTED,
+            user_id=created_by_user_id,
+            entity_type=AuditEntityType.OUTBOUND_ORDER,
+            entity_id=order.id,
+            details={
+                "invoice_number": order.invoice_number,
+                "warehouse_id": order.warehouse_id,
+                "task_id": task.id,
+            },
+            request=request,
+            commit=False,
+        )
 
         await session.commit()
 
@@ -1636,9 +1652,9 @@ async def complete_pick_step(
     """Списує фактично відібране за кроком і завершує накладну на останньому.
 
     ``actual_quantity`` - скільки комірник реально взяв: від 0 до планової
-    кількості кроку; не вказано - планова. Списується лише фактична
-    кількість, тож нестача видна в кроці як різниця планової й фактичної.
-    Контейнер, з якого забрали все, отримує статус «shipped».
+    кількості кроку; не вказано - планова. Фактична кількість списується як
+    відвантаження, а нестача (планова мінус фактична) - окремою корекцією
+    залишку. Контейнер, у якому нічого не лишилось, отримує статус «shipped».
     """
 
     _ensure_task_open(task)
@@ -1686,6 +1702,19 @@ async def complete_pick_step(
                 "вкажіть фактично відібрану кількість"
             ) from error
 
+    # Чого не знайшли на полиці, того там і немає: списуємо різницю корекцією,
+    # щоб залишок за обліком збігся з полицею і не потрапив у наступний відбір.
+    written_off: Decimal = await stock_service.write_off_pick_shortage(
+        session,
+        task.warehouse_id,
+        product_id=step.product_id,
+        package_type=step.package_type or "box",
+        shelf_id=step.target_shelf_id,
+        quantity=planned - quantity,
+        lpn_container_id=step.lpn_container_id,
+        user_id=user_id,
+    )
+
     if step.lpn_container_id is not None:
         container: LpnContainer | None = await session.scalar(
             select(LpnContainer)
@@ -1695,7 +1724,8 @@ async def complete_pick_step(
         )
         if container is not None:
             left: Decimal = max(
-                Decimal("0"), Decimal(str(container.quantity)) - quantity
+                Decimal("0"),
+                Decimal(str(container.quantity)) - quantity - written_off,
             )
             container.quantity = left
             if left == 0:

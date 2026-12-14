@@ -1013,7 +1013,7 @@ class _CompletedView extends StatelessWidget {
                 _Banner(
                   text: 'Відібрано не все: нестача в '
                       '${task.shortageSteps.length} з ${task.steps.length} кроків. '
-                      'Повідомте менеджера складу.',
+                      'Нестачу списано із залишку; повідомте менеджера складу.',
                   tone: _BannerTone.warning,
                 ),
               ],
