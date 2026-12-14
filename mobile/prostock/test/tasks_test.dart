@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:prostock/core/api_exception.dart';
+import 'package:prostock/features/shelves/shelf_contents.dart';
 import 'package:prostock/features/tasks/scanner_screen.dart';
 import 'package:prostock/features/tasks/task_detail_screen.dart';
 import 'package:prostock/features/tasks/task_models.dart';
@@ -174,6 +175,34 @@ class FakeTasksApi implements TasksApi {
       const [];
 }
 
+/// Стелаж R1 з двома полицями - щоб на екрані кроку був список полиць.
+class _FakeTasksWithShelves extends FakeTasksApi {
+  @override
+  Future<List<ShelfInfo>> rackShelves(int warehouseId, String rackCode) async => const [
+        ShelfInfo(id: 11, code: 'R1-1', isOccupied: true, fillPercent: 40),
+        ShelfInfo(id: 12, code: 'R1-2', isOccupied: false, fillPercent: 0),
+      ];
+}
+
+class _FakeShelves implements ShelvesApi {
+  final requested = <String>[];
+
+  @override
+  Future<ShelfContents> contentsByQr(int warehouseId, String qr) => throw UnimplementedError();
+
+  @override
+  Future<ShelfContents> contentsById(int warehouseId, String rackCode, int shelfId) async {
+    requested.add('$warehouseId/$rackCode/$shelfId');
+    return ShelfContents.fromJson({
+      'shelf_id': shelfId,
+      'shelf_code': 'R1-2',
+      'rack_code': rackCode,
+      'items': const [],
+      'lpn_containers': const [],
+    });
+  }
+}
+
 Future<void> _settle(WidgetTester tester) async {
   await tester.pump();
   await tester.pump(const Duration(milliseconds: 100));
@@ -273,6 +302,35 @@ void main() {
     expect(find.text('Перенесіть контейнер LPN-1 на полицю R1-1'), findsOneWidget);
     expect(find.text('Сканувати LPN'), findsOneWidget);
     expect(find.text('Сканувати полицю'), findsNothing);
+  });
+
+  testWidgets('деталі: тап по полиці стелажа відкриває її вміст', (tester) async {
+    tester.view.physicalSize = const Size(800, 2000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final shelves = _FakeShelves();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: TaskDetailScreen(repository: _FakeTasksWithShelves(), taskId: 7, shelves: shelves),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('R1-2'));
+    await tester.pumpAndSettle();
+
+    expect(shelves.requested, ['1/R1/12']);
+    expect(find.text('Полиця R1-2'), findsWidgets);
+    expect(find.text('На цій полиці зараз порожньо.'), findsOneWidget);
+  });
+
+  testWidgets('деталі: без ShelvesApi полиці не клікаються', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(home: TaskDetailScreen(repository: _FakeTasksWithShelves(), taskId: 7)),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byIcon(Icons.chevron_right), findsNothing);
   });
 
   testWidgets('деталі: LPN, потім полиця, потім підтвердження', (tester) async {

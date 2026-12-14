@@ -5,6 +5,8 @@ import 'package:flutter/material.dart';
 
 import '../../core/api_exception.dart';
 import '../../core/theme.dart';
+import '../shelves/shelf_contents.dart';
+import '../shelves/shelf_contents_screen.dart';
 import 'qr_scan_screen.dart';
 import 'task_models.dart';
 import 'tasks_repository.dart';
@@ -16,10 +18,14 @@ class TaskDetailScreen extends StatefulWidget {
     super.key,
     required this.repository,
     required this.taskId,
+    this.shelves,
   });
 
   final TasksApi repository;
   final int taskId;
+
+  /// Для перегляду вмісту полиці зі списку стелажа; null - полиці не клікаються.
+  final ShelvesApi? shelves;
 
   @override
   State<TaskDetailScreen> createState() => _TaskDetailScreenState();
@@ -336,6 +342,15 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
                     shelves: _shelves,
                     targetShelfId: current.targetShelfId,
                     confirmed: current.shelfConfirmedAt != null,
+                    onTapShelf: widget.shelves == null || current.targetRackCode == null
+                        ? null
+                        : (shelf) => openShelf(
+                              context,
+                              widget.shelves!,
+                              warehouseId: task.warehouseId,
+                              rackCode: current.targetRackCode!,
+                              shelfId: shelf.id,
+                            ),
                   ),
                 ],
                 if (_scan != null) ...[
@@ -704,11 +719,15 @@ class _ShelfListCard extends StatelessWidget {
     required this.shelves,
     required this.targetShelfId,
     required this.confirmed,
+    this.onTapShelf,
   });
 
   final List<ShelfInfo> shelves;
   final int? targetShelfId;
   final bool confirmed;
+
+  /// Тап по полиці відкриває її вміст.
+  final ValueChanged<ShelfInfo>? onTapShelf;
 
   @override
   Widget build(BuildContext context) {
@@ -726,6 +745,7 @@ class _ShelfListCard extends StatelessWidget {
               shelf: shelf,
               isTarget: shelf.id == targetShelfId,
               confirmed: confirmed && shelf.id == targetShelfId,
+              onTap: onTapShelf == null ? null : () => onTapShelf!(shelf),
             ),
         ],
       ),
@@ -738,11 +758,13 @@ class _ShelfRow extends StatelessWidget {
     required this.shelf,
     required this.isTarget,
     required this.confirmed,
+    this.onTap,
   });
 
   final ShelfInfo shelf;
   final bool isTarget;
   final bool confirmed;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
@@ -773,8 +795,7 @@ class _ShelfRow extends StatelessWidget {
                 ? 'зайнята'
                 : 'вільна';
 
-    return Container(
-      margin: const EdgeInsets.symmetric(vertical: 3),
+    final row = Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(10),
@@ -821,8 +842,30 @@ class _ShelfRow extends StatelessWidget {
             '${shelf.fillPercent.round()}%',
             style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
           ),
+          if (onTap != null) ...[
+            const SizedBox(width: 2),
+            const Icon(Icons.chevron_right, size: 18, color: AppColors.muted),
+          ],
         ],
       ),
+    );
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 3),
+      child: onTap == null
+          ? row
+          : Material(
+              color: Colors.transparent,
+              child: InkWell(
+                onTap: onTap,
+                borderRadius: BorderRadius.circular(10),
+                child: Semantics(
+                  button: true,
+                  label: 'Вміст полиці ${shelf.code}',
+                  child: row,
+                ),
+              ),
+            ),
     );
   }
 }

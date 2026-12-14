@@ -61,6 +61,13 @@ class _FakeShelves implements ShelvesApi {
     requested.add(qr);
     return respond(qr);
   }
+
+  @override
+  Future<ShelfContents> contentsById(int warehouseId, String rackCode, int shelfId) {
+    final key = '$rackCode/$shelfId';
+    requested.add(key);
+    return respond(key);
+  }
 }
 
 Widget _app(ShelvesApi api) => MaterialApp(
@@ -138,6 +145,20 @@ void main() {
     await tester.tap(find.text('Спробувати ще раз'));
     await tester.pumpAndSettle();
 
+    expect(find.text('LPN-0000067'), findsOneWidget);
+  });
+
+  testWidgets('полиця зі списку стелажа завантажується за id, без QR', (tester) async {
+    final api = _FakeShelves((_) async => ShelfContents.fromJson(_shelfJson()));
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ShelfContentsScreen(api: api, warehouseId: 1, rackCode: 'R-1', shelfId: 3),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(api.requested, ['R-1/3']);
+    expect(find.text('Полиця R-1-3'), findsWidgets);
     expect(find.text('LPN-0000067'), findsOneWidget);
   });
 }

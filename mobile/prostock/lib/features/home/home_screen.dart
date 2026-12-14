@@ -54,6 +54,7 @@ class _HomeScreenState extends State<HomeScreen> {
             repository: _repository,
             user: widget.auth.user,
             onScanShelf: _scanShelf,
+            shelves: _shelves,
           ),
           ScannerScreen(
             repository: _repository,

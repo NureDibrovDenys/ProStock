@@ -136,7 +136,11 @@ num _number(Object? value) => switch (value) {
 
 /// Контракт для екрана - у тестах його підміняє фейк.
 abstract interface class ShelvesApi {
+  /// Полиця за відсканованим QR етикетки.
   Future<ShelfContents> contentsByQr(int warehouseId, String qr);
+
+  /// Полиця, обрана в списку стелажа (екран кроку завдання).
+  Future<ShelfContents> contentsById(int warehouseId, String rackCode, int shelfId);
 }
 
 class ShelvesRepository implements ShelvesApi {
@@ -150,6 +154,19 @@ class ShelvesRepository implements ShelvesApi {
       final response = await _api.dio.get<Map<String, dynamic>>(
         '/warehouses/$warehouseId/shelves/contents',
         queryParameters: {'qr': qr.trim()},
+      );
+      return ShelfContents.fromJson(response.data!);
+    } on DioException catch (e) {
+      throw ApiException.fromDio(e);
+    }
+  }
+
+  @override
+  Future<ShelfContents> contentsById(int warehouseId, String rackCode, int shelfId) async {
+    try {
+      final rack = Uri.encodeComponent(rackCode);
+      final response = await _api.dio.get<Map<String, dynamic>>(
+        '/warehouses/$warehouseId/racks/$rack/shelves/$shelfId/contents',
       );
       return ShelfContents.fromJson(response.data!);
     } on DioException catch (e) {

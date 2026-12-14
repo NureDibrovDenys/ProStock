@@ -4,16 +4,26 @@ import 'package:flutter/material.dart';
 import '../../core/api_exception.dart';
 import '../../core/theme.dart';
 import '../auth/auth_user.dart';
+import '../shelves/shelf_contents.dart';
 import 'task_detail_screen.dart';
 import 'task_models.dart';
 import 'tasks_repository.dart';
 
 /// Черга завдань комірника: власні завдання та загальна черга складу.
 class TaskQueueScreen extends StatefulWidget {
-  const TaskQueueScreen({super.key, required this.repository, this.user, this.onScanShelf});
+  const TaskQueueScreen({
+    super.key,
+    required this.repository,
+    this.user,
+    this.onScanShelf,
+    this.shelves,
+  });
 
   final TasksApi repository;
   final AuthUser? user;
+
+  /// Для перегляду вмісту полиці з екрана завдання.
+  final ShelvesApi? shelves;
 
   /// Сканувати QR полиці й подивитися її вміст.
   final VoidCallback? onScanShelf;
@@ -118,6 +128,7 @@ class _TaskQueueScreenState extends State<TaskQueueScreen> {
         builder: (_) => TaskDetailScreen(
           repository: widget.repository,
           taskId: task.id,
+          shelves: widget.shelves,
         ),
       ),
     );

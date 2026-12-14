@@ -26,26 +26,52 @@ Future<void> scanShelf(BuildContext context, ShelvesApi api, int? warehouseId) a
   );
 }
 
-/// Вміст полиці після сканування її QR: товари з партіями й LPN,
-/// контейнери, що ще не розміщені, і заповненість за об'ємом та вагою.
+/// Відкриває вміст полиці, обраної в списку стелажа (без сканування).
+Future<void> openShelf(
+  BuildContext context,
+  ShelvesApi api, {
+  required int warehouseId,
+  required String rackCode,
+  required int shelfId,
+}) {
+  return Navigator.of(context).push(
+    MaterialPageRoute<void>(
+      builder: (_) => ShelfContentsScreen(
+        api: api,
+        warehouseId: warehouseId,
+        rackCode: rackCode,
+        shelfId: shelfId,
+      ),
+    ),
+  );
+}
+
+/// Вміст полиці: товари з партіями й LPN, контейнери, що ще не розміщені,
+/// і заповненість за об'ємом та вагою. Полицю задає відсканований [qr]
+/// або [rackCode] і [shelfId] зі списку стелажа.
 class ShelfContentsScreen extends StatefulWidget {
   const ShelfContentsScreen({
     super.key,
     required this.api,
     required this.warehouseId,
-    required this.qr,
-  });
+    this.qr,
+    this.rackCode,
+    this.shelfId,
+  }) : assert(qr != null || (rackCode != null && shelfId != null));
 
   final ShelvesApi api;
   final int warehouseId;
-  final String qr;
+  final String? qr;
+  final String? rackCode;
+  final int? shelfId;
 
   @override
   State<ShelfContentsScreen> createState() => _ShelfContentsScreenState();
 }
 
 class _ShelfContentsScreenState extends State<ShelfContentsScreen> {
-  late String _qr = widget.qr;
+  // Після «Сканувати іншу полицю» екран переходить на пошук за QR
+  late String? _qr = widget.qr;
   ShelfContents? _shelf;
   String? _error;
   bool _loading = true;
@@ -62,7 +88,10 @@ class _ShelfContentsScreenState extends State<ShelfContentsScreen> {
       _error = null;
     });
     try {
-      final shelf = await widget.api.contentsByQr(widget.warehouseId, _qr);
+      final qr = _qr;
+      final shelf = qr != null
+          ? await widget.api.contentsByQr(widget.warehouseId, qr)
+          : await widget.api.contentsById(widget.warehouseId, widget.rackCode!, widget.shelfId!);
       if (!mounted) return;
       setState(() {
         _shelf = shelf;
@@ -338,7 +367,9 @@ class _SectionTitle extends StatelessWidget {
 class _ErrorView extends StatelessWidget {
   const _ErrorView({required this.qr, required this.message, required this.onRetry});
 
-  final String qr;
+  /// null - полицю відкрили зі списку стелажа, не скануванням.
+
+  final String? qr;
   final String message;
   final VoidCallback onRetry;
 
@@ -354,7 +385,8 @@ class _ErrorView extends StatelessWidget {
             const SizedBox(height: 12),
             Text(message, textAlign: TextAlign.center, style: const TextStyle(fontSize: 15)),
             const SizedBox(height: 6),
-            Text('Відскановано: $qr', style: const TextStyle(color: AppColors.muted, fontSize: 13)),
+            if (qr != null)
+              Text('Відскановано: $qr', style: const TextStyle(color: AppColors.muted, fontSize: 13)),
             const SizedBox(height: 16),
             OutlinedButton(onPressed: onRetry, child: const Text('Спробувати ще раз')),
           ],
